@@ -8,6 +8,18 @@ import { startDroneAnimation } from './drones.js'
 
 const SYSTEM_ACTOR = 'system@fireradar-bg.org'
 
+const XML_ESCAPE_MAP: Record<string, string> = {
+  '<': '&lt;',
+  '>': '&gt;',
+  '&': '&amp;',
+  "'": '&apos;',
+  '"': '&quot;',
+}
+
+function escapeXml(value: string): string {
+  return value.replace(/[<>&'"]/g, (c) => XML_ESCAPE_MAP[c] ?? c)
+}
+
 const AlertSchema = z.object({
   lat: z.number()
     .min(41.24, 'Координатата е извън България (N)')
@@ -172,7 +184,7 @@ export default async function alertRoutes(app: FastifyInstance) {
     <severity>Severe</severity>
     <certainty>${a.status === 'confirmed' ? 'Observed' : 'Possible'}</certainty>
     <expires>${expires}</expires>
-    <description>${(a.description ?? 'Граждански сигнал за пожар').replace(/[<>&'"]/g, c => ({ '<':'&lt;','>':'&gt;','&':'&amp;',"'":'&apos;','"':'&quot;' }[c] ?? c))}</description>
+    <description>${escapeXml(a.description ?? 'Граждански сигнал за пожар')}</description>
     <area>
       <areaDesc>България</areaDesc>
       <circle>${Number(a.lat).toFixed(5)},${Number(a.lon).toFixed(5)} 1.0</circle>
