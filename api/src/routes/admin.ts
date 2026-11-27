@@ -21,11 +21,17 @@ export default async function adminRoutes(app: FastifyInstance) {
   })
 
   app.patch('/users/:id/role', async (req, reply) => {
-    const { id } = req.params as { id: string }
+    const params = z.object({ id: z.coerce.number().int().positive() }).safeParse(req.params)
     const body = RoleSchema.safeParse(req.body)
-    if (!body.success) return reply.status(400).send({ error: 'Невалидна роля' })
+    if (!params.success || !body.success) return reply.status(400).send({ error: 'Невалидна роля' })
 
     const actor = req.user as { id: number; email: string }
+    const { id } = params.data
+
+    // Администраторът не може да промени собствената си роля —
+    // иначе може случайно да изгуби admin достъп.
+    if (actor.id === id)
+      return reply.status(400).send({ error: 'Не можете да промените собствената си роля' })
 
     // Четем старата роля ПРЕДИ UPDATE — RETURNING връща вече новата
     const [before] = await sql`SELECT role FROM users WHERE id = ${id}`
@@ -72,12 +78,17 @@ export default async function adminRoutes(app: FastifyInstance) {
   // ── Audit log ────────────────────────────────────────────────────────────
 
   app.get('/audit', async (req) => {
-    const { limit = '50', offset = '0' } = req.query as { limit?: string; offset?: string }
+    const query = z.object({
+      limit:  z.coerce.number().int().min(1).max(200).default(50),
+      offset: z.coerce.number().int().min(0).default(0),
+    }).safeParse(req.query)
+    if (!query.success) return { error: 'Невалидни параметри' }
+    const { limit, offset } = query.data
     return sql`
       SELECT * FROM audit_log
       ORDER BY created_at DESC
-      LIMIT ${Math.min(parseInt(limit), 200)}
-      OFFSET ${parseInt(offset)}
+      LIMIT ${limit}
+      OFFSET ${offset}
     `
   })
 

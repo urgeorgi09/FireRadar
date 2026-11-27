@@ -4,12 +4,9 @@ import axios from 'axios'
 import { useAuth } from '../hooks/authContext'
 import { Icon } from '../components/Icon'
 import type { IconName } from '../components/iconPaths'
+import { AUDIT_ACTION_LABEL, ROLE_LABEL, label } from '../lib/labels'
 
-const ROLE_BG: Record<string, string> = {
-  citizen:    'Гражданин',
-  dispatcher: 'Диспечер',
-  admin:      'Администратор',
-}
+const ROLE_BG: Record<string, string> = ROLE_LABEL
 
 export default function AdminPage() {
   const { token, role } = useAuth()
@@ -118,7 +115,7 @@ export default function AdminPage() {
           {(audit ?? []).map((a: any) => (
             <div key={a.id} className="card" style={{ marginBottom: '0.4rem', padding: '0.6rem 1rem' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span><strong>{a.actor_email}</strong> · <code style={{ color: 'var(--primary)' }}>{a.action}</code>{a.target_id ? ` #${a.target_id}` : ''}</span>
+                <span><strong>{a.actor_email}</strong> · <span style={{ color: 'var(--primary)' }}>{label(AUDIT_ACTION_LABEL, a.action)}</span>{a.target_id ? ` #${a.target_id}` : ''}</span>
                 <span style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>{new Date(a.created_at).toLocaleString('bg-BG')}</span>
               </div>
               {a.details && <p style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: 2 }}>{JSON.stringify(a.details)}</p>}

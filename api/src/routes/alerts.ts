@@ -139,6 +139,77 @@ export default async function alertRoutes(app: FastifyInstance) {
     `
   })
 
+  // ── Експорт на сигнал — CAP (Common Alerting Protocol) XML ──────────────
+  //
+  // CAP 1.2 е международният стандарт за оперативно оповестяване (ISO 22324).
+  // Използва се от метеорологичните служби, НСРЗП и EU Emergency оповестяване.
+  // Експортът позволява FireRadar да изпраща сигнали към CAP-съвместими системи.
+  app.get('/:id/cap', { preHandler: requireActiveUser(['dispatcher', 'admin']) }, async (req, reply) => {
+    const params = z.object({ id: z.coerce.number().int().positive() }).safeParse(req.params)
+    if (!params.success) return reply.status(400).send({ error: 'Невалиден идентификатор' })
+
+    const [a] = await sql`SELECT * FROM alerts WHERE id = ${params.data.id}`
+    if (!a) return reply.status(404).send({ error: 'Сигналът не е намерен' })
+
+    const sent = new Date(a.created_at).toISOString()
+    const expires = new Date(Date.parse(a.created_at) + 24 * 3600 * 1000).toISOString()
+    const statusMap: Record<string, string> = {
+      pending: 'Exercise', confirmed: 'Actual', dismissed: 'Cancel', extinguished: 'Cancel',
+    }
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">
+  <identifier>fireradar-alert-${a.id}</identifier>
+  <sender>fireradar-bg.org</sender>
+  <sent>${sent}</sent>
+  <status>${statusMap[a.status] ?? 'Exercise'}</status>
+  <msgType>Alert</msgType>
+  <scope>Public</scope>
+  <info>
+    <language>bg-BG</language>
+    <category>Fire</category>
+    <event>Горски пожар</event>
+    <urgency>Immediate</urgency>
+    <severity>Severe</severity>
+    <certainty>${a.status === 'confirmed' ? 'Observed' : 'Possible'}</certainty>
+    <expires>${expires}</expires>
+    <description>${(a.description ?? 'Граждански сигнал за пожар').replace(/[<>&'"]/g, c => ({ '<':'&lt;','>':'&gt;','&':'&amp;',"'":'&apos;','"':'&quot;' }[c] ?? c))}</description>
+    <area>
+      <areaDesc>България</areaDesc>
+      <circle>${Number(a.lat).toFixed(5)},${Number(a.lon).toFixed(5)} 1.0</circle>
+    </area>
+  </info>
+</alert>`
+    reply.header('Content-Type', 'application/xml; charset=utf-8')
+    reply.header('Content-Disposition', `attachment; filename="alert-${a.id}.cap.xml"`)
+    return reply.send(xml)
+  })
+
+  // ── Експорт на сигнал — GeoJSON ──────────────────────────────────────────
+  app.get('/:id/geojson', { preHandler: requireActiveUser(['dispatcher', 'admin']) }, async (req, reply) => {
+    const params = z.object({ id: z.coerce.number().int().positive() }).safeParse(req.params)
+    if (!params.success) return reply.status(400).send({ error: 'Невалиден идентификатор' })
+
+    const [a] = await sql`SELECT * FROM alerts WHERE id = ${params.data.id}`
+    if (!a) return reply.status(404).send({ error: 'Сигналът не е намерен' })
+
+    reply.header('Content-Disposition', `attachment; filename="alert-${a.id}.geojson"`)
+    return {
+      type: 'FeatureCollection',
+      features: [{
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [Number(a.lon), Number(a.lat)] },
+        properties: {
+          id:          a.id,
+          status:      a.status,
+          description: a.description ?? null,
+          created_at:  a.created_at,
+          source:      'FireRadar',
+          standard:    'GeoJSON RFC 7946',
+        },
+      }],
+    }
+  })
+
   // Диспечер потвърждава/отхвърля сигнал
   app.patch('/:id', { preHandler: requireActiveUser(['dispatcher', 'admin']) }, async (req, reply) => {
     const user = req.user as { role: string; id: number; email: string }

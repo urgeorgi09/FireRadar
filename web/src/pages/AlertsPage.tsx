@@ -7,6 +7,7 @@ import { useAuth } from '../hooks/authContext'
 import { useTheme } from '../hooks/useTheme'
 import { Icon } from '../components/Icon'
 import Turnstile from '../components/Turnstile'
+import { ALERT_STATUS_LABEL, label } from '../lib/labels'
 
 export default function AlertsPage() {
   const { token, role } = useAuth()
@@ -220,7 +221,7 @@ export default function AlertsPage() {
                 </a>
               </p>
               {a.description && <p style={{ marginTop: 4 }}>{a.description}</p>}
-              <p className="meta">{new Date(a.created_at).toLocaleString('bg-BG')} · <strong>{a.status}</strong></p>
+              <p className="meta">{new Date(a.created_at).toLocaleString('bg-BG')} · <strong>{label(ALERT_STATUS_LABEL, a.status)}</strong></p>
               {a.status === 'pending' && (
                 <div className="actions">
                   <button className="confirm" onClick={() => updateStatus.mutate({ id: a.id, status: 'confirmed' })}><Icon name="check" size={14} /> Потвърди</button>

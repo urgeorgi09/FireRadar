@@ -6,6 +6,7 @@ const SENSOR_KEY_HASH_MIGRATION = '001_sensor_api_key_hash'
 const CITIZEN_ALERT_DRONE_MIGRATION = '002_citizen_alert_drone'
 const CITIZEN_ALERT_TANKER_MIGRATION = '003_citizen_alert_tanker'
 const CITIZEN_ALERT_EXTINGUISHED_MIGRATION = '004_citizen_alert_extinguished'
+const TOWER_ALERT_SENSOR_DATA_MIGRATION = '005_tower_alert_sensor_data'
 
 export async function runMigrations(database: Sql = sql) {
   await database.begin(async tx => {
@@ -109,6 +110,17 @@ export async function runMigrations(database: Sql = sql) {
         CHECK (status IN ('pending','confirmed','dismissed','extinguished'))
       `
       await tx`INSERT INTO schema_migrations (version) VALUES (${CITIZEN_ALERT_EXTINGUISHED_MIGRATION})`
+    }
+
+    // Миграция 005: колони за сензорни данни в tower_alerts
+    // smoke_density (0–1 от дим сензор) и temperature (°C от термален сензор)
+    const [sensorDataMigration] = await tx<{ version: string }[]>`
+      SELECT version FROM schema_migrations WHERE version = ${TOWER_ALERT_SENSOR_DATA_MIGRATION}
+    `
+    if (!sensorDataMigration) {
+      await tx`ALTER TABLE tower_alerts ADD COLUMN IF NOT EXISTS smoke_density FLOAT`
+      await tx`ALTER TABLE tower_alerts ADD COLUMN IF NOT EXISTS temperature FLOAT`
+      await tx`INSERT INTO schema_migrations (version) VALUES (${TOWER_ALERT_SENSOR_DATA_MIGRATION})`
     }
   })
 }

@@ -15,6 +15,14 @@ import { z } from 'zod'
 import sql from '../db/client.js'
 import { generateSensorApiKey, hashSensorApiKey } from '../services/sensorApiKey.js'
 import { requireActiveUser } from '../services/authorization.js'
+import { loadBulgariaBoundaryGeoJSON } from '../services/bulgariaBoundary.js'
+
+// Зарежда веднъж при стартиране — не при всяка заявка
+let _boundary: string | null = null
+function loadBoundary(): string {
+  if (!_boundary) _boundary = loadBulgariaBoundaryGeoJSON()
+  return _boundary
+}
 
 const AlertPayloadSchema = z.object({
   lat:             z.number().min(41).max(44),
@@ -26,7 +34,11 @@ const AlertPayloadSchema = z.object({
 
 export default async function sensorRoutes(app: FastifyInstance) {
   // ── Сензорен endpoint (X-API-Key) ────────────────────────────────────────
-  app.post('/tower-alert', async (req, reply) => {
+  // Rate limit: 60 заявки/мин на IP — повече от достатъчно за реален сензор,
+  // но ограничава злоупотреба ако ключ изтече.
+  app.post('/tower-alert', {
+    config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+  }, async (req, reply) => {
     const header = req.headers['x-api-key']
     const apiKey = typeof header === 'string' ? header.trim() : undefined
     if (!apiKey)
@@ -48,17 +60,42 @@ export default async function sensorRoutes(app: FastifyInstance) {
     if (!body.success)
       return reply.status(400).send({ error: 'Невалидни данни', details: body.error.issues })
 
-    const { lat, lon, confidence } = body.data
+    const { lat, lon, confidence, smoke_density, temperature } = body.data
 
+    // Записваме всички показатели, включително незадължителните сензорни стойности.
+    // Колоните smoke_density и temperature са nullable — ако сензорът не ги подава,
+    // остават NULL; не ги изхвърляме, за да не загубим реални данни.
     const [alert] = await sql`
-      INSERT INTO tower_alerts (tower_id, lat, lon, geom, confidence)
+      INSERT INTO tower_alerts (tower_id, lat, lon, geom, confidence, smoke_density, temperature)
       VALUES (
         ${keyRow.tower_id},
         ${lat}, ${lon},
         ST_SetSRID(ST_MakePoint(${lon}, ${lat}), 4326),
-        ${confidence}
+        ${confidence},
+        ${smoke_density ?? null},
+        ${temperature ?? null}
       )
-      RETURNING id, tower_id, lat, lon, confidence, status, created_at
+      RETURNING id, tower_id, lat, lon, confidence, smoke_density, temperature, status, created_at
+    `
+
+    // Проверяваме координатите по границата на България
+    const [{ inside }] = await sql`
+      SELECT ST_Intersects(
+        ST_SetSRID(ST_MakePoint(${lon}, ${lat}), 4326),
+        ST_SetSRID(ST_GeomFromGeoJSON(${loadBoundary()}), 4326)
+      ) AS inside
+    `
+    if (!inside) {
+      // Изтриваме вмъкнатия ред — координатите са извън България
+      await sql`DELETE FROM tower_alerts WHERE id = ${alert.id}`
+      return reply.status(400).send({ error: 'Координатите трябва да са в България' })
+    }
+
+    // Audit запис за сензорен сигнал
+    await sql`
+      INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
+      VALUES (NULL, ${`sensor:tower${keyRow.tower_id}`}, 'sensor_tower_alert', ${String(alert.id)},
+        ${sql.json({ tower_id: keyRow.tower_id, confidence, smoke_density: smoke_density ?? null, temperature: temperature ?? null })})
     `
 
     app.log.info({ towerId: keyRow.tower_id, confidence }, 'Получен е сигнал от сензор на кула')
