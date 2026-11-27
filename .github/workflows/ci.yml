@@ -17,9 +17,24 @@ jobs:
           cache: npm
           cache-dependency-path: api/package-lock.json
 
+      - name: Cache API node_modules
+        uses: actions/cache@v4
+        with:
+          path: api/node_modules
+          key: ${{ runner.os }}-api-node-modules-${{ hashFiles('api/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-api-node-modules-
+
       - name: Install API deps
-        run: npm ci
         working-directory: api
+        env:
+          NODE_OPTIONS: --dns-result-order=ipv4first
+        run: |
+          for i in 1 2 3; do
+            npm ci && break
+            echo "npm ci неуспешен (опит $i/3), изчакваме 10s..."
+            sleep 10
+          done
 
       - name: Run unit tests (FWI + services)
         run: npm test
@@ -101,9 +116,24 @@ jobs:
           cache: npm
           cache-dependency-path: api/package-lock.json
 
+      - name: Cache API node_modules
+        uses: actions/cache@v4
+        with:
+          path: api/node_modules
+          key: ${{ runner.os }}-api-node-modules-${{ hashFiles('api/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-api-node-modules-
+
       - name: Install API deps
-        run: npm ci
         working-directory: api
+        env:
+          NODE_OPTIONS: --dns-result-order=ipv4first
+        run: |
+          for i in 1 2 3; do
+            npm ci && break
+            echo "npm ci неуспешен (опит $i/3), изчакваме 10s..."
+            sleep 10
+          done
 
       - name: Wait for PostGIS
         run: |
