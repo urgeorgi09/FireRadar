@@ -18,6 +18,11 @@
 [Технически справочник](PROJECT_GUIDE.md) ·
 [Резултати на модела](results.md)
 
+[Документация](FireRadar.pdf) ·
+[Рекламна диплянка](brochure.pdf) ·
+[Презентация](presentation.pptx) 
+
+
 </div>
 
 ---
