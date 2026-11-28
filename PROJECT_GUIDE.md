@@ -232,7 +232,7 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 | `web/` | React SPA, nginx static server и Vite development configuration. |
 | `ml/` | Training script, ONNX бинарник и metadata. |
 
-### API файлы
+### API файлове
 
 | Файл | Какво прави |
 |---|---|
