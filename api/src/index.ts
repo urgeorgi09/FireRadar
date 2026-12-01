@@ -6,6 +6,7 @@ import cors from '@fastify/cors'
 import jwt from '@fastify/jwt'
 import helmet from '@fastify/helmet'
 import rateLimit from '@fastify/rate-limit'
+import cookie from '@fastify/cookie'
 import swagger from '@fastify/swagger'
 import swaggerUi from '@fastify/swagger-ui'
 import 'dotenv/config'
@@ -54,6 +55,12 @@ await app.register(helmet, {
 // Глобален rate limit — 200 req/min
 await app.register(rateLimit, { max: 200, timeWindow: '1 minute' })
 
+// Бисквитки — необходими за httpOnly JWT auth
+await app.register(cookie, {
+  secret: process.env.JWT_SECRET ?? 'dev-cookie-secret',
+  parseOptions: {},
+})
+
 // CORS — разрешаваме само нашия фронт-енд
 const productionOrigins = 'https://fireradar-bg.org,https://www.fireradar-bg.org,https://admin.fireradar-bg.org'
 const developmentOrigins = `http://localhost:5173,http://admin.localhost:5173,${productionOrigins}`
@@ -69,6 +76,7 @@ await app.register(cors, {
     if (!origin || allowedOrigins.includes(origin)) return cb(null, true)
     cb(new Error('Not allowed by CORS'), false)
   },
+  credentials: true,   // необходимо за Set-Cookie с credentials: 'include'
 })
 
 // Краткосрочен access token; активният статус се проверява при всяка екипна заявка.

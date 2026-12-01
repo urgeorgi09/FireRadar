@@ -91,5 +91,43 @@ describe('database migrations with PostgreSQL', () => {
     expect(droneColumn.exists).toBe(true)
     expect(tankerColumn.exists).toBe(true)
     expect(statusConstraint.definition).toContain('extinguished')
+
+    // Миграция 005: tower_alerts трябва да има smoke_density и temperature
+    // Тъй като тестовата схема не включва tower_alerts, добавяме таблицата ръчно
+    // само за проверка на миграцията
+    await isolatedDatabase`
+      CREATE TABLE IF NOT EXISTS watch_towers (id SERIAL PRIMARY KEY, name TEXT, lat FLOAT, lon FLOAT, geom geometry, cover_zone geometry, radius_km FLOAT, status TEXT DEFAULT 'active')
+    `
+    await isolatedDatabase`
+      CREATE TABLE IF NOT EXISTS tower_alerts (
+        id SERIAL PRIMARY KEY,
+        tower_id INT REFERENCES watch_towers(id),
+        lat FLOAT, lon FLOAT,
+        geom geometry,
+        confidence FLOAT DEFAULT 0.8,
+        status TEXT DEFAULT 'pending'
+      )
+    `
+    // Пускаме миграциите отново — трябва да добави колоните идемпотентно
+    await runMigrations(isolatedDatabase)
+
+    const [smokeDensityCol] = await isolatedDatabase<{ exists: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = ${schema}
+          AND table_name = 'tower_alerts'
+          AND column_name = 'smoke_density'
+      ) AS exists
+    `
+    const [temperatureCol] = await isolatedDatabase<{ exists: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = ${schema}
+          AND table_name = 'tower_alerts'
+          AND column_name = 'temperature'
+      ) AS exists
+    `
+    expect(smokeDensityCol.exists).toBe(true)
+    expect(temperatureCol.exists).toBe(true)
   })
 })

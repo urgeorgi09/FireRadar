@@ -68,7 +68,7 @@ function createPopup(titleText: string, lines: string[], titleColor?: string) {
 }
 
 export default function OperationsPage() {
-  const { token, role } = useAuth()
+  const { role } = useAuth()
   const { theme } = useTheme()
   const qc = useQueryClient()
   const mapRef = useRef<HTMLDivElement>(null)
@@ -81,41 +81,40 @@ export default function OperationsPage() {
   } | null>(null)
   const markers = useRef<maplibregl.Marker[]>([])
 
-  const headers = { Authorization: `Bearer ${token}` }
   const isOps = role === 'dispatcher' || role === 'admin'
 
-  const { data: towers,       isLoading: loadingTowers  } = useQuery({ queryKey: ['towers'],        queryFn: () => axios.get('/api/towers',        { headers }).then(r => r.data), refetchInterval: 15000 })
-  const { data: towerAlerts,  isLoading: loadingAlerts  } = useQuery({ queryKey: ['tower-alerts'],  queryFn: () => axios.get('/api/towers/alerts', { headers }).then(r => r.data), refetchInterval: 10000 })
-  const { data: citizenAlerts } = useQuery({ queryKey: ['citizen-alerts'], queryFn: () => axios.get('/api/alerts', { headers }).then(r => r.data), refetchInterval: 10000 })
-  const { data: drones,       isLoading: loadingDrones  } = useQuery({ queryKey: ['drones'],        queryFn: () => axios.get('/api/drones',        { headers }).then(r => r.data), refetchInterval: 5000  })
+  const { data: towers,       isLoading: loadingTowers  } = useQuery({ queryKey: ['towers'],        queryFn: () => axios.get('/api/towers').then(r => r.data), refetchInterval: 15000 })
+  const { data: towerAlerts,  isLoading: loadingAlerts  } = useQuery({ queryKey: ['tower-alerts'],  queryFn: () => axios.get('/api/towers/alerts').then(r => r.data), refetchInterval: 10000 })
+  const { data: citizenAlerts } = useQuery({ queryKey: ['citizen-alerts'], queryFn: () => axios.get('/api/alerts').then(r => r.data), refetchInterval: 10000 })
+  const { data: drones,       isLoading: loadingDrones  } = useQuery({ queryKey: ['drones'],        queryFn: () => axios.get('/api/drones').then(r => r.data), refetchInterval: 5000  })
 
   const updateAlertStatus = useMutation({
     mutationFn: ({ id, status }: { id: number; status: string }) =>
-      axios.patch(`/api/towers/alerts/${id}`, { status }, { headers }),
+      axios.patch(`/api/towers/alerts/${id}`, { status }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['tower-alerts'] }),
   })
 
   const dispatchRecon = useMutation({
     mutationFn: (tower_alert_id: number) =>
-      axios.post('/api/drones/dispatch/recon', { tower_alert_id }, { headers }),
+      axios.post('/api/drones/dispatch/recon', { tower_alert_id }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['drones'] }); qc.invalidateQueries({ queryKey: ['tower-alerts'] }) },
   })
 
   const dispatchTanker = useMutation({
     mutationFn: (tower_alert_id: number) =>
-      axios.post('/api/drones/dispatch/tanker', { tower_alert_id }, { headers }),
+      axios.post('/api/drones/dispatch/tanker', { tower_alert_id }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['drones'] }); qc.invalidateQueries({ queryKey: ['tower-alerts'] }) },
   })
 
   const updateCitizenAlertStatus = useMutation({
     mutationFn: ({ id, status }: { id: number; status: string }) =>
-      axios.patch(`/api/alerts/${id}`, { status }, { headers }),
+      axios.patch(`/api/alerts/${id}`, { status }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['citizen-alerts'] }),
   })
 
   const dispatchCitizenRecon = useMutation({
     mutationFn: (alert_id: number) =>
-      axios.post('/api/drones/dispatch/citizen-alert', { alert_id }, { headers }),
+      axios.post('/api/drones/dispatch/citizen-alert', { alert_id }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['drones'] })
       qc.invalidateQueries({ queryKey: ['citizen-alerts'] })
@@ -124,7 +123,7 @@ export default function OperationsPage() {
 
   const dispatchCitizenTanker = useMutation({
     mutationFn: (alert_id: number) =>
-      axios.post('/api/drones/dispatch/citizen-alert/tanker', { alert_id }, { headers }),
+      axios.post('/api/drones/dispatch/citizen-alert/tanker', { alert_id }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['drones'] })
       qc.invalidateQueries({ queryKey: ['citizen-alerts'] })
@@ -133,7 +132,7 @@ export default function OperationsPage() {
 
   const returnDrone = useMutation({
     mutationFn: (id: number) =>
-      axios.patch(`/api/drones/${id}/status`, { status: 'idle' }, { headers }),
+      axios.patch(`/api/drones/${id}/status`, { status: 'idle' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['drones'] }),
   })
 

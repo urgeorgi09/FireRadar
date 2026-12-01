@@ -9,9 +9,8 @@ import { AUDIT_ACTION_LABEL, ROLE_LABEL, label } from '../lib/labels'
 const ROLE_BG: Record<string, string> = ROLE_LABEL
 
 export default function AdminPage() {
-  const { token, role } = useAuth()
+  const { role } = useAuth()
   const qc = useQueryClient()
-  const headers = { Authorization: `Bearer ${token}` }
   const [activeTab, setActiveTab] = useState<'users' | 'audit' | 'stats' | 'sensors'>('users')
   const [simMsg, setSimMsg]       = useState('')
   const tabs: { id: 'users' | 'audit' | 'stats' | 'sensors'; label: string; icon: IconName }[] = [
@@ -21,26 +20,26 @@ export default function AdminPage() {
     { id: 'sensors', label: 'Сензори', icon: 'radio' },
   ]
 
-  const { data: users,  isLoading: usersLoading  } = useQuery({ queryKey: ['admin-users'],  queryFn: () => axios.get('/api/admin/users',  { headers }).then(r => r.data), enabled: role === 'admin' })
-  const { data: audit,  isLoading: auditLoading  } = useQuery({ queryKey: ['admin-audit'],  queryFn: () => axios.get('/api/admin/audit?limit=30', { headers }).then(r => r.data), enabled: role === 'admin' && activeTab === 'audit' })
-  const { data: stats,  isLoading: statsLoading  } = useQuery({ queryKey: ['admin-stats'],  queryFn: () => axios.get('/api/admin/stats',  { headers }).then(r => r.data), enabled: role === 'admin' && activeTab === 'stats', refetchInterval: 30000 })
-  const { data: towers } = useQuery({ queryKey: ['towers'],       queryFn: () => axios.get('/api/towers',       { headers }).then(r => r.data), enabled: role === 'admin' })
+  const { data: users,  isLoading: usersLoading  } = useQuery({ queryKey: ['admin-users'],  queryFn: () => axios.get('/api/admin/users').then(r => r.data), enabled: role === 'admin' })
+  const { data: audit,  isLoading: auditLoading  } = useQuery({ queryKey: ['admin-audit'],  queryFn: () => axios.get('/api/admin/audit?limit=30').then(r => r.data), enabled: role === 'admin' && activeTab === 'audit' })
+  const { data: stats,  isLoading: statsLoading  } = useQuery({ queryKey: ['admin-stats'],  queryFn: () => axios.get('/api/admin/stats').then(r => r.data), enabled: role === 'admin' && activeTab === 'stats', refetchInterval: 30000 })
+  const { data: towers } = useQuery({ queryKey: ['towers'],       queryFn: () => axios.get('/api/towers').then(r => r.data), enabled: role === 'admin' })
 
   const changeRole = useMutation({
     mutationFn: ({ id, role: r }: { id: number; role: string }) =>
-      axios.patch(`/api/admin/users/${id}/role`, { role: r }, { headers }),
+      axios.patch(`/api/admin/users/${id}/role`, { role: r }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-users'] }),
   })
 
   const toggleUser = useMutation({
     mutationFn: ({ id, active }: { id: number; active: boolean }) =>
-      axios.patch(`/api/admin/users/${id}/status`, { active }, { headers }),
+      axios.patch(`/api/admin/users/${id}/status`, { active }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-users'] }),
   })
 
   const simulateSensor = useMutation({
     mutationFn: (tower_id: number) =>
-      axios.post(`/api/sensors/simulate/${tower_id}`, {}, { headers }),
+      axios.post(`/api/sensors/simulate/${tower_id}`, {}),
     onSuccess: (res) => {
       setSimMsg(`Сигнал изпратен от "${res.data.alert?.tower_id ? 'кула' : ''}" — увереност ${Math.round(res.data.alert?.confidence * 100)}%`)
       qc.invalidateQueries({ queryKey: ['tower-alerts'] })

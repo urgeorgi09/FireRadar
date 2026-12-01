@@ -55,3 +55,63 @@ describe('operational route authorization', () => {
     expect(response.statusCode).toBe(401)
   })
 })
+
+describe('CSRF double-submit protection', () => {
+  let app: ReturnType<typeof Fastify>
+
+  afterEach(async () => {
+    await app.close()
+    vi.clearAllMocks()
+  })
+
+  async function createApp() {
+    const { default: cookie } = await import('@fastify/cookie')
+    app = Fastify()
+    await app.register(jwt, { secret: 'test-secret-for-csrf-tests' })
+    await app.register(cookie, { secret: 'csrf-cookie-secret' })
+    await app.register(towerRoutes, { prefix: '/towers' })
+    await app.ready()
+  }
+
+  it('rejects PATCH without X-CSRF-Token header with 403', async () => {
+    // Dispatcher токен и валидни данни, но без CSRF header
+    query.mockResolvedValue([
+      { id: 3, email: 'disp@test.com', role: 'dispatcher', active: true },
+    ])
+    await createApp()
+    const token = app.jwt.sign({ id: 3, role: 'dispatcher', email: 'disp@test.com' })
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/towers/alerts/1',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { status: 'confirmed' },
+      // Намерено: без X-CSRF-Token и без XSRF-TOKEN бисквитка
+    })
+    expect(res.statusCode).toBe(403)
+  })
+
+  it('allows PATCH when X-CSRF-Token matches XSRF-TOKEN cookie', async () => {
+    // Два query mock-а: 1) за requireActiveUser, 2) за SELECT tower_alert
+    query
+      .mockResolvedValueOnce([{ id: 3, email: 'disp@test.com', role: 'dispatcher', active: true }])
+      .mockResolvedValueOnce([])  // simulate no alert found — 404 OK за CSRF теста
+
+    await createApp()
+    const token = app.jwt.sign({ id: 3, role: 'dispatcher', email: 'disp@test.com' })
+    const csrfValue = 'test-csrf-token-abc123'
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/towers/alerts/1',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-csrf-token': csrfValue,
+      },
+      cookies: { 'XSRF-TOKEN': csrfValue },
+      payload: { status: 'confirmed' },
+    })
+    // 403 ако CSRF блокира, 400/404 ако CSRF премине
+    expect(res.statusCode).not.toBe(403)
+  })
+})

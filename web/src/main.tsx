@@ -9,18 +9,38 @@ import axios from 'axios'
 import App from './App'
 import './index.css'
 
-// ── Axios interceptor: 401 → logout + redirect ──────────────────────────────
-// Хваща изтекъл или невалиден токен и изчиства localStorage,
-// така че потребителят вижда login страница вместо ERR_CONNECTION_RESET.
+// ── Axios глобална конфигурация ─────────────────────────────────────────────
+// credentials: 'include' — изпраща httpOnly бисквитките при всяка заявка
+axios.defaults.withCredentials = true
+
+/** Чете XSRF-TOKEN бисквитката (не е httpOnly). */
+function getCsrfToken(): string {
+  return document.cookie
+    .split(';')
+    .map(c => c.trim())
+    .find(c => c.startsWith('XSRF-TOKEN='))
+    ?.slice('XSRF-TOKEN='.length) ?? ''
+}
+
+// ── Request interceptor: добавя X-CSRF-Token при state-changing заявки ───────
+axios.interceptors.request.use(req => {
+  const method = (req.method ?? '').toUpperCase()
+  if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(method)) {
+    const csrf = getCsrfToken()
+    if (csrf) req.headers['X-CSRF-Token'] = csrf
+  }
+  return req
+})
+
+// ── Response interceptor: 401 → logout ──────────────────────────────────────
+// Хваща изтекъл токен и пренасочва към login.
+// Не пипа localStorage (вече не е нужно).
 axios.interceptors.response.use(
   res => res,
   err => {
     if (err?.response?.status === 401) {
-      // Изчистваме сесията
-      localStorage.removeItem('fr_token')
-      localStorage.removeItem('fr_role')
-      localStorage.removeItem('fr_email')
-      // Пращаме на login само ако не сме вече там
+      sessionStorage.removeItem('fr_role')
+      sessionStorage.removeItem('fr_email')
       if (!window.location.pathname.includes('/login')) {
         window.location.href = '/login'
       }
@@ -33,7 +53,6 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: (failureCount, error: any) => {
-        // Не retry при 401/403/404
         if ([401, 403, 404].includes(error?.response?.status)) return false
         return failureCount < 2
       },

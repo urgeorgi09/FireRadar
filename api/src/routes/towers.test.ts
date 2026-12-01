@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Fastify from 'fastify'
 import jwt from '@fastify/jwt'
+import cookie from '@fastify/cookie'
 import towerRoutes from './towers.js'
 
 const { query, begin } = vi.hoisted(() => ({
@@ -17,6 +18,7 @@ describe('tower operational routes', () => {
   async function createApp() {
     app = Fastify()
     await app.register(jwt, { secret: 'test-secret-for-tower-tests' })
+    await app.register(cookie, { secret: 'test' })
     await app.register(towerRoutes, { prefix: '/towers' })
     await app.ready()
     return app
@@ -66,7 +68,8 @@ describe('tower operational routes', () => {
     const response = await app.inject({
       method: 'POST',
       url: '/towers/1/alert',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { authorization: `Bearer ${token}`, 'x-csrf-token': 'test-csrf-value' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf-value' },
       payload: { lat: 42.6, lon: 23.3, confidence: 0.9 },
     })
 
@@ -91,7 +94,8 @@ describe('tower operational routes', () => {
     const response = await app.inject({
       method: 'PATCH',
       url: '/towers/alerts/9',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { authorization: `Bearer ${token}`, 'x-csrf-token': 'test-csrf-value' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf-value' },
       payload: { status: 'confirmed' },
     })
 

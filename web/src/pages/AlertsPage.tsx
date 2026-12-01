@@ -10,7 +10,7 @@ import Turnstile from '../components/Turnstile'
 import { ALERT_STATUS_LABEL, label } from '../lib/labels'
 
 export default function AlertsPage() {
-  const { token, role } = useAuth()
+  const { role } = useAuth()
   const { theme } = useTheme()
   const qc = useQueryClient()
   const [lat, setLat] = useState('')
@@ -30,11 +30,9 @@ export default function AlertsPage() {
     pitch: number
   } | null>(null)
 
-  const headers = { Authorization: `Bearer ${token}` }
-
   const { data: alerts, isLoading: alertsLoading } = useQuery({
     queryKey: ['alerts'],
-    queryFn: () => axios.get('/api/alerts', { headers }).then(r => r.data),
+    queryFn: () => axios.get('/api/alerts').then(r => r.data),
     enabled: role === 'dispatcher' || role === 'admin',
   })
 
@@ -44,7 +42,7 @@ export default function AlertsPage() {
       lon: +lon,
       description: desc,
       captchaToken,
-    }, { headers: token ? headers : undefined }),
+    }),
     onSuccess: () => {
       setLat(''); setLon(''); setDesc(''); setCaptchaToken(''); setCaptchaEpoch(epoch => epoch + 1); setSuccess(true)
       setTimeout(() => setSuccess(false), 3000)
@@ -57,7 +55,7 @@ export default function AlertsPage() {
 
   const updateStatus = useMutation({
     mutationFn: ({ id, status }: { id: number; status: string }) =>
-      axios.patch(`/api/alerts/${id}`, { status }, { headers }),
+      axios.patch(`/api/alerts/${id}`, { status }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['alerts'] }),
   })
 

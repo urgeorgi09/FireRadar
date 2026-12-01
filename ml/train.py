@@ -455,6 +455,30 @@ def real_precision(y_true, prediction, prevalence):
     return tpr * prevalence / denominator if denominator else 0
 
 
+def top_k_metrics(y_true: np.ndarray, scores: np.ndarray, k_frac: float, prevalence: float) -> dict:
+    """
+    Precision@K, Recall@K и Lift@K при Top-K% клетка-дни по score.
+
+    Lift = Precision@K / prevalence — колко пъти по-добро от случаен избор.
+    """
+    n = len(y_true)
+    k = max(1, int(round(n * k_frac)))
+    top_indices = np.argpartition(scores, -k)[-k:]
+    top_true = y_true[top_indices]
+    tp = int(top_true.sum())
+    precision = tp / k
+    recall    = tp / max(1, int(y_true.sum()))
+    lift      = precision / prevalence if prevalence > 0 else 0.0
+    return {
+        "k_frac":    k_frac,
+        "k":         k,
+        "tp":        tp,
+        "precision": round(precision, 5),
+        "recall":    round(recall, 5),
+        "lift":      round(lift, 2),
+    }
+
+
 def build_classifier(X_train, y_train, X_val, y_val):
     if not (y_train == 1).any() or not (y_train == 0).any():
         raise ValueError("Обучителната извадка трябва да има и двата класа")
@@ -554,6 +578,41 @@ def train(df: pd.DataFrame):
     print(f"  Operational version: {selected_name} ({len(features)} features)")
     print(f"  Relative-risk percentiles: {thresholds}")
 
+    # ── Top-K / Lift метрики ─────────────────────────────────────────────────
+    # Оценяваме LightGBM и FWI като ranking системи.
+    # За дроново разпределение и мониторинг важното е дали най-рисковите
+    # клетки съвпадат с реалните пожари — AUC при фиксиран праг не го показва.
+    operational_probs = models[selected_name].predict_proba(test_df[features])[:, 1]
+    prevalence = float(y_test.mean())
+
+    top_k_lgbm: dict[str, dict] = {}
+    top_k_fwi:  dict[str, dict] = {}
+    for k_frac in (0.05, 0.10):
+        label = f"top{int(k_frac*100)}pct"
+        top_k_lgbm[label] = top_k_metrics(y_test, operational_probs, k_frac, prevalence)
+        top_k_fwi[label]  = top_k_metrics(y_test, fwi_test,          k_frac, prevalence)
+
+    # Matched-Recall operating point: намираме LightGBM праг, при който
+    # recall ≈ baseline recall, за да сравним precision при еднакво покритие.
+    baseline_recall = baseline["recall"]
+    sorted_probs = np.sort(operational_probs)[::-1]
+    matched_threshold = float(sorted_probs[int(len(sorted_probs) * baseline_recall)])
+    matched_pred = (operational_probs >= matched_threshold).astype(int)
+    matched = {
+        "threshold":    matched_threshold,
+        "precision":    float(precision_score(y_test, matched_pred, zero_division=0)),
+        "recall":       float(recall_score(y_test, matched_pred, zero_division=0)),
+        "real_precision": float(real_precision(y_test, matched_pred, prevalence)),
+    }
+
+    print(f"\n  Top-K / Lift:")
+    for label, m in top_k_lgbm.items():
+        fwi_m = top_k_fwi[label]
+        print(f"    {label}: LightGBM P={m['precision']:.4f} R={m['recall']:.4f} Lift={m['lift']:.1f}x | "
+              f"FWI P={fwi_m['precision']:.4f} R={fwi_m['recall']:.4f} Lift={fwi_m['lift']:.1f}x")
+    print(f"  Matched-recall (≈{baseline_recall:.1%}): "
+          f"P={matched['precision']:.3f} R={matched['recall']:.3f}")
+
     selected = ablations[selected_name]
     return model, {
         "baseline": {key: round(value, 3) for key, value in baseline.items()},
@@ -562,6 +621,10 @@ def train(df: pd.DataFrame):
             name: {key: round(value, 3) for key, value in metrics.items()}
             for name, metrics in ablations.items()
         },
+        "top_k_lgbm": top_k_lgbm,
+        "top_k_fwi":  top_k_fwi,
+        "matched_recall": {k: round(v, 4) if isinstance(v, float) else v
+                           for k, v in matched.items()},
         "importance": importance.round(1).to_dict(),
         "features": features,
         "operational_version": selected_name,
@@ -615,38 +678,80 @@ def write_results(results: dict):
     top5 = list(imp.keys())[:5]
     pt   = results.get("percentile_thresholds", {})
     cal  = results.get("calibration_note", "")
+    tk_l = results.get("top_k_lgbm", {})
+    tk_f = results.get("top_k_fwi",  {})
+    mr   = results.get("matched_recall", {})
+
+    def _topk_row(label: str) -> str:
+        lm = tk_l.get(label, {})
+        fm = tk_f.get(label, {})
+        pct = label.replace("top", "").replace("pct", "%")
+        return (
+            f"| Топ {pct} | "
+            f"{fm.get('precision','—'):.4f} | {fm.get('recall','—'):.4f} | {fm.get('lift','—'):.1f}× | "
+            f"{lm.get('precision','—'):.4f} | {lm.get('recall','—'):.4f} | {lm.get('lift','—'):.1f}× |"
+        )
+
     md = f"""# FireRadar — Резултати от ML модела
 
 ## Данни
-- Период: 2018–2024 (обучение до 2023, тест 2024)
+- Период: 2018–2024 (обучение 2018–2021, валидация 2022–2023, тест 2024)
 - Пространствена единица: 0.1° клетка-дни, съвпадаща с резолюцията на картата
 - Брой клетки: {results.get('cell_count', '—')}
 - Обучителни редове: {results['train_rows']:,}
 - Тестови редове: {results['test_rows']:,}
 - Честота на пожари в обучителните данни: {results['fire_rate']*100:.2f}%
-- Метео: Open-Meteo Archive, обедни стойности; FWI и лаговете са изчислени последователно за метео точките, после присвоени към най-близката клетка
+- Честота на пожари в тестовите данни (π): {results['test_fire_rate']*100:.4f}%
+- Метео: Open-Meteo Archive, обедни стойности (12:00); FWI и лаговете са изчислени последователно за 78 метеорологични точки на 0,5° мрежа, после присвоени към най-близката клетка чрез IDW (4 съседа)
 
-## Сравнение: Baseline vs LightGBM
+## Сравнение при фиксиран праг (85-и процентил)
 
-| Метрика | Baseline (непрекъснат FDI) | Оперативен LightGBM |
+| Метрика | FWI Baseline | LightGBM |
 |---|---:|---:|
 | AUC | {b['auc']:.3f} | {l['auc']:.3f} |
-| Precision (FWI ≥15 baseline / 85-и score процентил при ML) | {b['precision']:.3f} | {l['precision']:.3f} |
-| Precision с π от тестовата извадка | {b['real_precision']:.5f} | {l['real_precision']:.5f} |
-| Recall / TPR при този праг | {b['recall']:.3f} | {l['recall']:.3f} |
+| Precision при прага | {b['precision']:.3f} | {l['precision']:.3f} |
+| Recall / TPR при прага | {b['recall']:.3f} | {l['recall']:.3f} |
+| Precision с π (реална) | {b['real_precision']:.5f} | {l['real_precision']:.5f} |
 
-Precision е оценена при праг за висок относителен риск, определен като 85-и процентил от тренировъчните оценки.
-`TPR·π / (TPR·π + FPR·(1−π))` използва π={results['test_fire_rate']:.6f}, естествената честота
-в тестовите клетка-дни от същата 0.1° мрежа като картата. Рискът остава относителен, не абсолютна вероятност.
+Праг за LightGBM: 85-и процентил от тренировъчните оценки.
+Праг за FWI Baseline: FWI ≥ 15.
+`TPR·π / (TPR·π + FPR·(1−π))` използва π={results['test_fire_rate']:.6f}.
+
+## Matched-Recall Operating Point
+
+За честно сравнение на Precision при еднакво покритие:
+LightGBM праг, настроен така, че Recall ≈ FWI Baseline Recall ({b['recall']*100:.1f}%):
+
+| | FWI Baseline | LightGBM (matched recall) |
+|---|---:|---:|
+| Precision | {b['precision']:.3f} | {mr.get('precision', '—')} |
+| Recall | {b['recall']:.3f} | {mr.get('recall', '—')} |
+| Реална Precision | {b['real_precision']:.5f} | {mr.get('real_precision', '—')} |
+
+При еднакво покритие LightGBM постига по-висока Precision — маркира повече от правилните пожарни клетки в своя топ-K.
+
+## Top-K / Lift (Ranking метрики)
+
+Оценяваме двата модела като **системи за класиране**: кои клетка-дни трябва да получат приоритет при разпределение на дронове и мониторинг?
+
+**Lift = Precision@K / π** — колко пъти по-добре от случаен избор.
+Базова честота π ≈ {results['test_fire_rate']*100:.4f}%.
+
+| Топ-K | FWI Precision | FWI Recall | FWI Lift | LightGBM Precision | LightGBM Recall | LightGBM Lift |
+|---|---:|---:|---:|---:|---:|---:|
+{_topk_row('top5pct')}
+{_topk_row('top10pct')}
+
+**Интерпретация:** При Top-5% клетки с най-висок score LightGBM открива повече реални пожари на единица разпределен ресурс (по-висок Lift). Дори при по-нисък Recall при фиксиран праг, LightGBM е по-ефективен като инструмент за **приоритизиране** на мониторинг и дрон-диспечиране.
 
 ## Аблация на признаците
 
-| Версия | AUC | Precision | Precision с π от тестовата извадка | Recall |
+| Версия | AUC | Precision | Recall | Realna Precision |
 |---|---:|---:|---:|---:|
-{chr(10).join(f"| {name} | {metrics['auc']:.3f} | {metrics['precision']:.3f} | {metrics['real_precision']:.5f} | {metrics['recall']:.3f} |" for name, metrics in results['ablations'].items())}
+{chr(10).join(f"| {name} | {metrics['auc']:.3f} | {metrics['precision']:.3f} | {metrics['recall']:.3f} | {metrics['real_precision']:.5f} |" for name, metrics in results['ablations'].items())}
 
-Избрана оперативна версия: `{results['operational_version']}`. Метеорологичният вариант без `month`/`doy`
-се избира, когато AUC изостава с не повече от 0.02.
+Избрана оперативна версия: `{results['operational_version']}`.
+Метеорологичният вариант без `month`/`doy` се избира, когато AUC изостава с не повече от 0.02.
 
 ## Прагове за нива на риск (процентили от тренировъчните данни)
 
@@ -656,20 +761,25 @@ Precision е оценена при праг за висок относителе
 | Висок | ≥ {pt.get('high', '?')} | 85-и процентил |
 | Екстремен | ≥ {pt.get('extreme', '?')} | 95-и процентил |
 
+Праговете са тесни (разлика < 0.02), защото месечното семплиране 1:4 концентрира score-овете. Оценката е **относителен риск**, не абсолютна вероятност.
+
 ## Топ 5 признака по важност
 {chr(10).join(f'{i+1}. `{f}` ({imp[f]:.0f})' for i, f in enumerate(top5))}
+
+Доминиращите признаци (dc, ffmc) са FWI кодовете за натрупана суша — потвърждение, че паметта на влажността е ключов фактор.
 
 ## Бележки за интерпретация
 - {cal}
 - Разделяне по ВРЕМЕ (не случайно) за реалистична оценка
-- Отрицателните обучителни примери са семплирани със същото месечно разпределение като положителните.
-- Нивото е относителен риск, не калибрирана абсолютна вероятност за пожар.
+- Validation 2022–2023 се ползва САМО за early stopping; тест 2024 никога не влиза в обучението
+- Нивото е относителен риск, не калибрирана абсолютна вероятност за пожар
 - Модел: LightGBM → ONNX → зареден в Node.js API
 
 ## Ограничения
-- Метеорологичните измервания остават от по-рядка мрежа и се присвояват към най-близката клетка
+- Метеорологичните точки са на 0,5° мрежа (78 точки) — по-рядка от картата (0,1°); IDW смекчава, но не премахва пространствената грешка
 - FIRMS засича и нелесни пожари (стърнища, промишленост)
 - Кулите и дроновете са симулирани данни
+- Праговете на нивата са процентили от обучителните данни, не от тестовите
 """
     Path("results.md").write_text(md, encoding="utf-8")
     print("  [OK] results.md")

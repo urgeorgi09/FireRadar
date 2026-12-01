@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Fastify from 'fastify'
 import jwt from '@fastify/jwt'
+import cookie from '@fastify/cookie'
 import droneRoutes from './drones.js'
 
 const { query, begin } = vi.hoisted(() => ({
@@ -17,6 +18,7 @@ describe('drone dispatch routes', () => {
   async function createApp() {
     app = Fastify()
     await app.register(jwt, { secret: 'test-secret-for-drone-tests' })
+    await app.register(cookie, { secret: 'test' })
     await app.register(droneRoutes, { prefix: '/drones' })
     await app.ready()
     return app
@@ -63,7 +65,8 @@ describe('drone dispatch routes', () => {
     const response = await app.inject({
       method: 'PATCH',
       url: '/drones/7/status',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { authorization: `Bearer ${token}`, 'x-csrf-token': 'test-csrf-value' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf-value' },
       payload: { status: 'idle' },
     })
 
@@ -85,7 +88,8 @@ describe('drone dispatch routes', () => {
     const response = await app.inject({
       method: 'POST',
       url: '/drones/dispatch/tanker',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { authorization: `Bearer ${token}`, 'x-csrf-token': 'test-csrf-value' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf-value' },
       payload: { tower_alert_id: 12 },
     })
 
@@ -107,7 +111,8 @@ describe('drone dispatch routes', () => {
     const response = await app.inject({
       method: 'POST',
       url: '/drones/dispatch/citizen-alert/tanker',
-      headers: { authorization: ['Bearer', token].join(' ') },
+      headers: { authorization: ['Bearer', token].join(' '), 'x-csrf-token': 'test-csrf-value' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf-value' },
       payload: { alert_id: 12 },
     })
 
@@ -136,7 +141,8 @@ describe('drone dispatch routes', () => {
     const response = await app.inject({
       method: 'POST',
       url: '/drones/dispatch/citizen-alert/tanker',
-      headers: { authorization: ['Bearer', token].join(' ') },
+      headers: { authorization: ['Bearer', token].join(' '), 'x-csrf-token': 'test-csrf-value' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf-value' },
       payload: { alert_id: 12 },
     })
 

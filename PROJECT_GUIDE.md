@@ -89,7 +89,7 @@ Compose изисква `JWT_SECRET`, `POSTGRES_PASSWORD` и `TUNNEL_TOKEN` от 
 - Диспечерът има оперативен екран: граждански сигнали, сигнали от кули и дронове.
 - Само `admin` има управление на потребители, статистика, audit log и управление/симулация на сензори.
 - API повторно проверява правата по JWT роля; скриването на страница във frontend не е единствената защита.
-- JWT access token в момента се съхранява в `localStorage` за всеки отделен origin и се подновява през `/auth/refresh`. Това е работещият текущ модел, но не е целевият httpOnly refresh cookie вариант от security плана.
+- JWT access token и refresh token се носят в `httpOnly`, `SameSite=Lax` бисквитки — не са достъпни от JavaScript. При state-changing заявки се прилага CSRF double-submit (XSRF-TOKEN бисквитка + X-CSRF-Token header).
 
 ## 5. Поток на данните
 
@@ -276,7 +276,7 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 |---|---|
 | [web/src/main.tsx](./web/src/main.tsx) | Copyright/SPDX заглавка, React root, React Query client, BrowserRouter и global CSS. |
 | [web/src/App.tsx](./web/src/App.tsx) | Избира public/admin UI според hostname, routes и ролеви guards; общото подножие включва връзка към AGPL изходния код, включително на екрана за вход. |
-| [web/src/hooks/useAuth.tsx](./web/src/hooks/useAuth.tsx) | Auth provider, token/role/email в `localStorage`, 10-минутен refresh timer, `/auth/me` validation, login/logout. |
+| [web/src/hooks/useAuth.tsx](./web/src/hooks/useAuth.tsx) | Auth provider — сесията се носи от httpOnly бисквитки; role/email се пазят в sessionStorage само за UI. 10-минутен refresh timer, `/auth/me` валидация при зареждане, login/logout с `POST /auth/logout`. |
 | [web/src/hooks/authContext.ts](./web/src/hooks/authContext.ts) | Споделен auth context и `useAuth` hook без съвместно експортиране с компонента. |
 | [web/src/hooks/ThemeProvider.tsx](./web/src/hooks/ThemeProvider.tsx) | Избира тема според запазената настройка или системната предпочитана тема, записва избора и задава `data-theme` за стиловете. |
 | [web/src/components/ThemeToggle.tsx](./web/src/components/ThemeToggle.tsx) | Достъпен светъл/тъмен превключвател в навигацията и екрана за вход. |
@@ -356,7 +356,7 @@ Build/test командите не потвърждават DNS, Cloudflare Tunn
 2. **Turnstile не е configured by default.** Без валидни site/secret keys публичното подаване е блокирано по дизайн.
 3. **Provisioning задължителен преди вход.** Seed-ът вече не създава потребители; старите DB volume-ове пазят съществуващите акаунти, докато `npm run provision:users` не ги обнови.
 4. **DB credentials и стар volume.** Compose env password не променя съществуващ PostgreSQL volume; проверявай migration и ролева парола отделно.
-5. **Access token в localStorage.** CSP и кратък 15-минутен access token ограничават риска, но httpOnly refresh cookie би била по-силна защита срещу кражба на токени.
+5. **httpOnly бисквитки + CSRF.** JWT access и refresh токените се носят в `httpOnly`, `SameSite=Lax` бисквитки. Мутиращите заявки изискват XSRF-TOKEN (double-submit) — устойчиво на XSS и CSRF.
 6. **CSP компромиси.** Web CSP позволява inline styles за MapLibre/React style атрибути и HTTPS изображения за базовата карта; script е ограничен до self и Turnstile.
 7. **Процентът не е вероятност.** Score-ът е относителен, не е калибриран като абсолютна вероятност. Моделът е на map-cell резолюция, но оценката му е върху исторически времеви split.
 8. **Метео пространствено приближение.** Прогнозата използва IDW от до четири представителни точки, а replay присвоява най-близката archive точка. И в двата случая мрежата е рядка и не е директна клетъчна наблюдателна мрежа.
@@ -408,7 +408,7 @@ Build/test командите не потвърждават DNS, Cloudflare Tunn
 2. Добави uptime/health monitoring, alerting за API/db/container restarts, disk space и forecast job failure.
 3. Определи retention policy за alerts, raw geodata, logs и audit entries.
 4. Свържи `MIGRATION_TEST_DATABASE_URL` към PostGIS service в CI, така че migration integration test-ът реално да се изпълнява; добавяй бъдещите промени по номериран ред.
-5. Токенът за достъп все още е в `localStorage`; планирай httpOnly refresh бисквитка и завърши прегледа на модела за заплахи преди публичното публикуване.
+5. Прегледай модела за заплахи след въвеждането на httpOnly бисквитки: провери дали CSP, Caddy headers и Cloudflare настройките работят коректно с `SameSite=Lax`.
 6. Направи Git secret scan от действителното репозитори и ротирай всички ключове, които са били committed или попаднали в стар image.
 7. Разшири тестовете с k6 натоварване, dependency/security review и браузърни CSP проверки; API/web CI build, lint, tests и Docker builds вече са добавени.
 8. Преобучаването на ниво клетка-ден е завършено; следващо е повторно обучение при нови данни и проверка на дрейфа, като навсякъде се запазва надписът „относителен риск“.

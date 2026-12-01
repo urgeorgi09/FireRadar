@@ -48,6 +48,8 @@ describe('public alert route', () => {
     app = Fastify()
     await app.register(jwt, { secret: 'test-secret-for-alert-tests' })
     await app.register(rateLimit, { global: false })
+    const { default: cookie } = await import('@fastify/cookie')
+    await app.register(cookie, { secret: 'test' })
     await app.register(alertRoutes, { prefix: '/alerts' })
     await app.ready()
   })
@@ -142,7 +144,8 @@ describe('public alert route', () => {
     const response = await app.inject({
       method: 'PATCH',
       url: '/alerts/15',
-      headers: { authorization: ['Bearer', token].join(' ') },
+      headers: { authorization: ['Bearer', token].join(' '), 'x-csrf-token': 'test-csrf' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf' },
       payload: { status: 'extinguished' },
     })
 
@@ -163,7 +166,8 @@ describe('public alert route', () => {
     const response = await app.inject({
       method: 'PATCH',
       url: '/alerts/15',
-      headers: { authorization: ['Bearer', token].join(' ') },
+      headers: { authorization: ['Bearer', token].join(' '), 'x-csrf-token': 'test-csrf' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf' },
       payload: { status: 'extinguished' },
     })
 

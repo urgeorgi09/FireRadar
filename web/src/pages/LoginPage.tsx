@@ -17,8 +17,10 @@ export default function LoginPage() {
     e.preventDefault()
     setError('')
     try {
+      // Сървърът вече не връща token в тялото — задава httpOnly бисквитки.
+      // Връща само role и email.
       const { data } = await axios.post('/api/auth/login', { email, password })
-      login(data.token, data.role, data.email)
+      login('', data.role, data.email)   // token='', носи се от бисквитка
       navigate(data.role === 'admin' ? '/admin' : '/operations')
     } catch {
       setError('Грешен имейл или парола')

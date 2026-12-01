@@ -4,7 +4,8 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    include: ['src/**/*.integration.test.ts'],
+    // Включва и unit тестовете (*.test.ts) и integration тестовете (*.integration.test.ts)
+    include: ['src/**/*.test.ts'],
     exclude: ['node_modules/**'],
   },
 })

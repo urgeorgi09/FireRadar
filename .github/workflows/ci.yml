@@ -148,24 +148,21 @@ jobs:
 
       - name: Apply schema
         run: |
-          node -e "
-            import('./dist/db/client.js').then(async m => {
-              const sql = m.default;
-              const { readFileSync } = await import('fs');
-              const schema = readFileSync('src/db/schema.sql', 'utf8');
-              try { await sql.unsafe(schema); } catch(e) { console.error(e.message); process.exit(1); }
-              console.log('Schema applied');
-              await sql.end();
-            });
-          "
+          # pgcrypto е нужен за migration 001 (SHA-256 хеширане на API ключовете)
+          PGPASSWORD=testpass123 psql \
+            -h localhost -U fireradar -d fireradar \
+            -c "CREATE EXTENSION IF NOT EXISTS pgcrypto;" \
+            -f src/db/schema.sql
         working-directory: api
 
-      # (1) Integration тест с MIGRATION_TEST_DATABASE_URL зададен — тестът НЕ се пропуска
-      - name: Run migration integration tests
-        run: npx vitest run src/db/migrate.integration.test.ts
-        working-directory: api
+      # (1) Integration тест с MIGRATION_TEST_DATABASE_URL зададен — тестът НЕ се пропуска.
+      # Ползваме node_modules/.bin/vitest вместо npx за надеждност в CI.
+      # vitest.config.ts включва всички *.test.ts — unit + integration.
+      - name: Run all tests (unit + migration integration)
+        run: node_modules\.bin\vitest.cmd run --config vitest.config.ts
 
-      # (2) Реален health тест: стартираме компилирания API, изчакваме порта, curl --fail
+      # (2) Реален health тест: стартираме компилирания API, изчакваме порта, curl --fail.
+      # API-то зарежда ONNX модела само ако файлът съществува; без него пада на FWI fallback.
       - name: Start API and test /health
         run: |
           node dist/index.js > /tmp/api.log 2>&1 &

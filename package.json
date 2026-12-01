@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "@fastify/cookie": "^9.4.0",
+    "@fastify/csrf-protection": "^7.1.0"
+  }
+}

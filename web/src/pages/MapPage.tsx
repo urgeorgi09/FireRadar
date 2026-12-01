@@ -32,7 +32,7 @@ export default function MapPage() {
   } | null>(null)
   const markersRef  = useRef<maplibregl.Marker[]>([])
   const queryClient = useQueryClient()
-  const { token, role } = useAuth()
+  const { role } = useAuth()
   const { theme } = useTheme()
   const activeReplayDateRef = useRef('')
 
@@ -135,9 +135,7 @@ export default function MapPage() {
 
   const { data: alerts } = useQuery({
     queryKey: ['alerts-map'],
-    queryFn: () => axios.get('/api/alerts', {
-      headers: { Authorization: `Bearer ${token}` }
-    }).then(r => r.data),
+    queryFn: () => axios.get('/api/alerts').then(r => r.data),
     enabled: role === 'dispatcher' || role === 'admin',
     refetchInterval: 30_000,
   })
