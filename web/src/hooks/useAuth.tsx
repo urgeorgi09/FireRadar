@@ -55,8 +55,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  // При зареждане: проверяваме дали бисквитката е валидна и вземаме актуалните данни
+  // При зареждане: проверяваме дали бисквитката е валидна само ако:
+  //   а) вече имаме role в sessionStorage (потребителят е бил влязъл), ИЛИ
+  //   б) сме на admin домейна (където влизането е задължително за всяка страница)
+  // На публичния домейн без sessionStorage role НЕ викаме /auth/me —
+  // публичните посетители нямат акаунт и 401 не трябва да ги засяга.
   useEffect(() => {
+    const isAdminHost = window.location.hostname.startsWith('admin.')
+    const hasStoredRole = Boolean(sessionStorage.getItem('fr_role'))
+    if (!isAdminHost && !hasStoredRole) return
+
     axios.get('/api/auth/me', { withCredentials: true })
       .then(res => {
         sessionStorage.setItem('fr_role',  res.data.role)

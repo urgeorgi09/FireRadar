@@ -12,34 +12,36 @@ import { ThemeProvider } from './hooks/ThemeProvider'
 import { getAdminUrl, isAdminHost } from './utils/hosts'
 
 function Inner() {
-  const { token, role, logout } = useAuth()
+  const { role, logout } = useAuth()
   const adminHost = isAdminHost()
   const isMapPage = useLocation().pathname === '/map'
+  // isLoggedIn: role е зададена = потребителят е автентикиран чрез httpOnly бисквитка
+  const isLoggedIn = Boolean(role)
 
   useEffect(() => {
-    if (adminHost && token && role !== 'admin' && role !== 'dispatcher') logout()
-  }, [adminHost, token, role, logout])
+    if (adminHost && isLoggedIn && role !== 'admin' && role !== 'dispatcher') logout()
+  }, [adminHost, isLoggedIn, role, logout])
 
   return (
     <div className="app">
-      {(!adminHost || token) && <Navbar />}
+      {(!adminHost || isLoggedIn) && <Navbar />}
       {adminHost ? (
         <Routes>
           <Route path="/login" element={
-            token
-              ? <Navigate to={role === 'admin' ? '/admin' : role === 'dispatcher' ? '/operations' : '/login'} />
+            isLoggedIn
+              ? <Navigate to={role === 'admin' ? '/admin' : '/operations'} />
               : <LoginPage />
           } />
-          <Route path="/map" element={token && role !== 'citizen' ? <MapPage /> : <Navigate to="/login" />} />
-          <Route path="/alerts" element={token && role !== 'citizen' ? <AlertsPage /> : <Navigate to="/login" />} />
+          <Route path="/map" element={isLoggedIn ? <MapPage /> : <Navigate to="/login" />} />
+          <Route path="/alerts" element={isLoggedIn ? <AlertsPage /> : <Navigate to="/login" />} />
           <Route path="/operations" element={
-            token && (role === 'dispatcher' || role === 'admin') ? <OperationsPage /> : <Navigate to="/login" />
+            (role === 'dispatcher' || role === 'admin') ? <OperationsPage /> : <Navigate to="/login" />
           } />
           <Route path="/admin" element={
-            token && role === 'admin' ? <AdminPage /> : <Navigate to={token ? '/operations' : '/login'} />
+            role === 'admin' ? <AdminPage /> : <Navigate to={isLoggedIn ? '/operations' : '/login'} />
           } />
           <Route path="*" element={
-            <Navigate to={token ? (role === 'admin' ? '/admin' : '/operations') : '/login'} />
+            <Navigate to={isLoggedIn ? (role === 'admin' ? '/admin' : '/operations') : '/login'} />
           } />
         </Routes>
       ) : (

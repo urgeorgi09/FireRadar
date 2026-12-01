@@ -34,14 +34,16 @@ axios.interceptors.request.use(req => {
 
 // ── Response interceptor: 401 → logout ──────────────────────────────────────
 // Хваща изтекъл токен и пренасочва към login.
-// Не пипа localStorage (вече не е нужно).
+// САМО на admin домейна — публичният домейн няма login страница.
 axios.interceptors.response.use(
   res => res,
   err => {
     if (err?.response?.status === 401) {
       sessionStorage.removeItem('fr_role')
       sessionStorage.removeItem('fr_email')
-      if (!window.location.pathname.includes('/login')) {
+      // Пренасочваме към login само ако сме на admin домейна
+      const isAdminHost = window.location.hostname.startsWith('admin.')
+      if (isAdminHost && !window.location.pathname.includes('/login')) {
         window.location.href = '/login'
       }
     }
