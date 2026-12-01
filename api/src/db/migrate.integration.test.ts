@@ -44,6 +44,26 @@ describe('database migrations with PostgreSQL', () => {
       )
     `
     await isolatedDatabase`CREATE TABLE drones (id SERIAL PRIMARY KEY)`
+    // watch_towers и tower_alerts трябва да съществуват ПРЕДИ миграциите,
+    // защото миграция 005 добавя колони към tower_alerts.
+    await isolatedDatabase`
+      CREATE TABLE watch_towers (
+        id SERIAL PRIMARY KEY,
+        name TEXT, lat FLOAT, lon FLOAT,
+        geom geometry, cover_zone geometry,
+        radius_km FLOAT, status TEXT DEFAULT 'active'
+      )
+    `
+    await isolatedDatabase`
+      CREATE TABLE tower_alerts (
+        id SERIAL PRIMARY KEY,
+        tower_id INT REFERENCES watch_towers(id),
+        lat FLOAT, lon FLOAT,
+        geom geometry,
+        confidence FLOAT DEFAULT 0.8,
+        status TEXT DEFAULT 'pending'
+      )
+    `
     const key = 'migration-test-key'
     await isolatedDatabase`INSERT INTO sensor_api_keys (api_key) VALUES (${key})`
 
@@ -93,24 +113,7 @@ describe('database migrations with PostgreSQL', () => {
     expect(statusConstraint.definition).toContain('extinguished')
 
     // Миграция 005: tower_alerts трябва да има smoke_density и temperature
-    // Тъй като тестовата схема не включва tower_alerts, добавяме таблицата ръчно
-    // само за проверка на миграцията
-    await isolatedDatabase`
-      CREATE TABLE IF NOT EXISTS watch_towers (id SERIAL PRIMARY KEY, name TEXT, lat FLOAT, lon FLOAT, geom geometry, cover_zone geometry, radius_km FLOAT, status TEXT DEFAULT 'active')
-    `
-    await isolatedDatabase`
-      CREATE TABLE IF NOT EXISTS tower_alerts (
-        id SERIAL PRIMARY KEY,
-        tower_id INT REFERENCES watch_towers(id),
-        lat FLOAT, lon FLOAT,
-        geom geometry,
-        confidence FLOAT DEFAULT 0.8,
-        status TEXT DEFAULT 'pending'
-      )
-    `
-    // Пускаме миграциите отново — трябва да добави колоните идемпотентно
-    await runMigrations(isolatedDatabase)
-
+    // (таблицата е създадена преди runMigrations — миграцията я е намерила)
     const [smokeDensityCol] = await isolatedDatabase<{ exists: boolean }[]>`
       SELECT EXISTS (
         SELECT 1 FROM information_schema.columns
