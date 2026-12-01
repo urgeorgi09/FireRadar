@@ -37,7 +37,7 @@ jobs:
           done
 
       - name: Run unit tests (FWI + services)
-        run: npm test
+        run: npx vitest run --exclude "**/*.integration.test.ts"
         working-directory: api
 
       - name: Build API (TypeScript check)
@@ -156,10 +156,10 @@ jobs:
         working-directory: api
 
       # (1) Integration тест с MIGRATION_TEST_DATABASE_URL зададен — тестът НЕ се пропуска.
-      # Ползваме node_modules/.bin/vitest вместо npx за надеждност в CI.
-      # vitest.config.ts включва всички *.test.ts — unit + integration.
+      # npx vitest работи на Linux; vitest.config.ts включва всички *.test.ts.
       - name: Run all tests (unit + migration integration)
-        run: node_modules\.bin\vitest.cmd run --config vitest.config.ts
+        run: npx vitest run --config vitest.config.ts
+        working-directory: api
 
       # (2) Реален health тест: стартираме компилирания API, изчакваме порта, curl --fail.
       # API-то зарежда ONNX модела само ако файлът съществува; без него пада на FWI fallback.
