@@ -19,6 +19,78 @@ FireRadar е уеб приложение за наблюдение и демон
 
 Кодът е под [AGPL-3.0-only](./LICENSE). Лицензът е посочен и в package metadata на API и web; основните entry point файлове съдържат copyright и SPDX заглавки.
 
+## 1а. Ключови числа и метрики
+
+Тази секция събира на едно място конкретните стойности, разпръснати из кода и документите, за да улесни проверката за съответствие.
+
+### Данни и мрежа
+
+| Параметър | Стойност | Бележка |
+|---|---|---|
+| Клетки на картата | **1 358** | 0,1° × 0,1°, изрязани по GADM граница на България |
+| Метеорологични точки | **78** | 0,5° мрежа, Open-Meteo |
+| IDW съседи | **4** | Обратен квадрат на разстоянието (1/d²) |
+| FWI предистория | **60 дни** | За „затопляне" на FFMC/DMC/DC кодовете |
+| Прогнози напред | **3 дни** | Записват се при всяко обновяване |
+| FIRMS период | **2018–2025** | CSV; NRT за последните 2 дни при наличен ключ |
+| Засичания в CSV | **65 929** | VIIRS high/nominal confidence |
+| CORINE клетки | ~399 MB GeoJSON | Четири vegetation типа (гора, храсти, земеделие, друго) |
+
+### ML модел
+
+| Параметър | Стойност |
+|---|---|
+| Обучителен период | 2018–2021 |
+| Validation (early stopping) | 2022–2023 |
+| Тестов период | 2024 |
+| Обучителни редове | 2 971 304 |
+| Тестови редове | 497 028 |
+| Естествена честота на пожари (π) | ~0,36% (тест) |
+| Признаци | 20 (метео + FWI + lag + land cover) |
+| Формат | LightGBM → ONNX (opset 12) |
+| AUC — FWI baseline | 0,689 |
+| AUC — LightGBM | 0,706 |
+| Recall при 85-и процентил | 37,8% (LightGBM) / 53,4% (FWI baseline) |
+| Precision при 85-и процентил | ~80% (LightGBM) / ~60% (FWI baseline) |
+| Топ-5 признака | dc, ffmc, veg_type, temp_lag3, humidity |
+
+Праговете са тесни (0,215 / 0,222 / 0,229) — месечното семплиране 1:4 концентрира score-овете около медианата на обучителните данни.
+
+### Тестове
+
+| Пакет | Брой | Покритие |
+|---|---|---|
+| API unit + route тестове | **66** | FWI, ONNX, auth/cookies/CSRF, FIRMS, Open-Meteo, сигнали, кули, дронове, сензори, audit log |
+| DB integration тест | **1** (пропуснат без DB) | Идемпотентност на миграциите върху изолирана PostgreSQL схема |
+| Python ML unit тестове | **2** | Клетъчна мрежа и клетка-дни |
+
+### Сигурност
+
+| Мярка | Детайл |
+|---|---|
+| JWT живот | 15 минути (access) / 7 дни (refresh) |
+| Носител на токена | httpOnly, SameSite=Lax бисквитки |
+| CSRF защита | Double-submit: XSRF-TOKEN (readable) + X-CSRF-Token header |
+| Пароли | bcrypt (10 рунди) |
+| Sensor ключове | SHA-256 хеш в базата, суровият ключ само при създаване |
+| Rate limit — вход | 10 опита / 15 мин на IP |
+| Rate limit — сигнали | 5 / час на IP |
+| Rate limit — replay | 10 / мин |
+| Доверен прокси | само 172.30.0.2 (Caddy) |
+
+### Инфраструктура
+
+| Компонент | Версия / детайл |
+|---|---|
+| PostgreSQL | 16 + PostGIS 3.4 |
+| Node.js | 22 LTS |
+| Fastify | 5.x |
+| React | 18 |
+| Vite | 6 |
+| MapLibre GL | 5.x |
+| LightGBM | 4.x |
+| ONNX Runtime Node | 1.x |
+
 ## 2. Системна схема
 
 ```text
@@ -126,7 +198,7 @@ Compose изисква `JWT_SECRET`, `POSTGRES_PASSWORD` и `TUNNEL_TOKEN` от 
 
 | Prefix | Endpoint-и | Роля / цел |
 |---|---|---|
-| `/auth` | `POST /login`, `POST /refresh`, `GET /me` | Екипен вход, подновяване и проверка на JWT. Login отказва citizen и неактивни акаунти. |
+| `/auth` | `POST /login`, `POST /refresh`, `POST /logout`, `GET /me` | Вход задава httpOnly бисквитки; refresh подновява; logout изтрива бисквитките; /me верифицира текущата сесия. |
 | `/risk` | `GET /cells`, `GET /cells/:id` | Последен риск за клетките / история на клетка. |
 | `/risk` | `GET /fires/top-date`, `GET /fires/:date`, `GET /fires/recent` | FIRMS replay дата, засичания за избран ден и high/nominal VIIRS засичания от последните 48 часа. |
 | `/risk` | `GET /replay/:date` | Историческо време, FWI/ML inference и риск за всички клетки. Дата е ограничена от 2024-01-01 нататък и трябва да е минала. |
@@ -242,8 +314,8 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 | [api/src/db/seed.sql](./api/src/db/seed.sql) | 8 примерни кули, 8 примерни дрона и покривни зони; seed-ът вече не създава тестови потребители. |
 | [api/src/db/migrate.ts](./api/src/db/migrate.ts) | Идемпотентни, транзакционни schema migrations, включително миграция на sensor API keys към SHA-256. |
 | [api/src/scripts/provisionUsers.ts](./api/src/scripts/provisionUsers.ts) | Създава/обновява admin и dispatcher от environment credentials и изтрива стария citizen seed акаунт, като запазва свързаните сигнали. |
-| [api/src/routes/auth.ts](./api/src/routes/auth.ts) | Rate-limited вход, bcrypt compare, 15-минутни access tokens, active-user-aware refresh и current-user endpoints. |
-| [api/src/services/authorization.ts](./api/src/services/authorization.ts) | Проверява JWT, актуалния active flag и роля от базата при всяка екипна заявка. |
+| [api/src/routes/auth.ts](./api/src/routes/auth.ts) | `POST /login` задава httpOnly `access_token`, `refresh_token` и `XSRF-TOKEN` бисквитки. `POST /refresh` чете refresh бисквитката и издава нови. `POST /logout` изтрива и трите. `GET /me` верифицира access бисквитката. Login отказва citizen и неактивни акаунти. |
+| [api/src/services/authorization.ts](./api/src/services/authorization.ts) | Чете JWT от httpOnly бисквитка или Bearer header (обратна съвместимост за тестове); verifies active flag и роля от базата; проверява CSRF double-submit за POST/PATCH/PUT/DELETE. |
 | [api/src/services/sensorApiKey.ts](./api/src/services/sensorApiKey.ts) | Генерира и SHA-256 хешира ключовете за сензори. |
 | [api/src/routes/risk.ts](./api/src/routes/risk.ts) | Cells, FIRMS recent/date/top-date, replay/cache (до 10 дати; 3 заявки/минута), Archive API batching/nearest weather и fire-spread simulation (3 заявки/минута). |
 | [api/src/routes/alerts.ts](./api/src/routes/alerts.ts) | Публични сигнали с Zod, Bulgaria boundary validation, Turnstile/IP rate limit; staff list/update и транзакционен audit. |
@@ -286,6 +358,7 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 | [web/src/components/iconPaths.ts](./web/src/components/iconPaths.ts) | Типизиран набор от SVG path данни и имена на икони. |
 | [web/src/components/iconDom.ts](./web/src/components/iconDom.ts) | Създава SVG DOM елементи за MapLibre markers. |
 | [web/src/lib/maplibre.ts](./web/src/lib/maplibre.ts) | Единна конфигурация на MapLibre: импортира пакетния module worker като Vite asset с хеширано име, задава URL чрез `setWorkerUrl()` и избира Carto basemap според темата. |
+| [web/src/lib/labels.ts](./web/src/lib/labels.ts) | Централен речник за превод на API кодове към потребителски текст: статуси на сигнали (pending → Чакащ), статуси на дронове, действия от audit log и роли. |
 | [web/src/components/Turnstile.tsx](./web/src/components/Turnstile.tsx) | Включва Cloudflare challenge widget и съобщава challenge token към формата. |
 | [web/src/pages/MapPage.tsx](./web/src/pages/MapPage.tsx) | Публична карта с CARTO basemap според избраната тема, риск-клетки, относителен риск, live polling, FIRMS/replay и simulation controls. При излизане от повторение FIRMS източникът първо се изчиства, а изчакващи callbacks от стария режим се откачат/игнорират; живият слой после се попълва само с последните засичания. Включва празно състояние, час на последната прогноза и връзка към изходния код в разгънатата мобилна легенда. |
 | [web/src/pages/AlertsPage.tsx](./web/src/pages/AlertsPage.tsx) | Безвходна форма и Turnstile; за dispatcher/admin показва и управлява сигнали. |
@@ -326,12 +399,10 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 
 [.github/workflows/ci.yml](./.github/workflows/ci.yml) при push към `main` и pull request:
 
-1. API dependencies, `npm test` и TypeScript build;
-2. Web dependencies, `npm run lint` и production build;
-3. Docker image builds за API и web след успешните unit/build jobs;
-4. отделен job стартира PostGIS, изчаква readiness, компилира API и прилага `schema.sql`.
-
-PostgreSQL job-ът не подава `MIGRATION_TEST_DATABASE_URL` към Vitest и не изпълнява migration integration test-а. Стъпката с име `Test health endpoint` засега само отпечатва съобщение от Node; тя не стартира API сървър и не изпраща HTTP заявка към `/health`. Няма k6/performance job.
+1. **unit-tests** — API `npm ci`, `npx vitest run --exclude "**/*.integration.test.ts"` (66 unit теста) и TypeScript build.
+2. **web-build** — Web `npm ci`, `npm run lint` (Oxlint) и `npm run build` (Vite).
+3. **docker-builds** — Docker image builds за API и web след успешните unit/build jobs.
+4. **integration-test** — Стартира PostGIS 16-3.4, изчаква readiness, компилира API, прилага `schema.sql` + pgcrypto, пуска `npx vitest run --config vitest.config.ts` (всички 66 unit + 1 integration тест), след което стартира API и проверява `GET /health` с `curl --fail`.
 
 ## 11. Тестове и проверки, които са налични
 
@@ -363,7 +434,7 @@ Build/test командите не потвърждават DNS, Cloudflare Tunn
 9. **Polling, не push.** Live UI опреснява през интервали (например клетките всяка минута); няма WebSocket/SSE.
 10. **Дрон таймерите са process-local.** При API restart активните симулационни мисии се зануляват в `idle` и дроновете се връщат в базата; реални мисии трябва да се управляват през устойчив job/worker.
 11. **Demo seed.** Кули/дронове са начални симулационни записи; интерфейсът маркира демо данните.
-12. **Миграции и тестове.** Идемпотентното migration ядро има PostgreSQL integration test, който създава изолирана схема и изпълнява миграциите два пъти. Той се пропуска без `MIGRATION_TEST_DATABASE_URL`; текущият CI не подава тази променлива, въпреки че отделният job стартира PostGIS.
+12. **Миграции и тестове.** Идемпотентното migration ядро има PostgreSQL integration test, който създава изолирана схема и изпълнява миграциите два пъти (включително миграция 005 за smoke_density/temperature). CI подава `MIGRATION_TEST_DATABASE_URL` и тестът се изпълнява реално.
 13. **Docker build context.** Root `.dockerignore` и `web/.dockerignore` вече изключват тайни, зависимости, build output и големите runtime данни от контекстите.
 14. **Топология на Compose.** Caddy е с Docker IP `172.30.0.2`, единственият доверен прокси адрес. При публикуване провери конфликт на подмрежа и че Caddy предава адреса от `CF-Connecting-IP`; не настройвай доверие към всички прокси адреси.
 15. **Голям geodata файл.** CORINE GeoJSON е ~399 MB и се монтира read-only в API; сървърът пак трябва да има файла и достатъчно място.
