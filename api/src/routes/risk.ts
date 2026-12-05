@@ -27,7 +27,7 @@ import type { FastifyInstance } from 'fastify'
 import sql from '../db/client.js'
 import { predictRisk } from '../services/model.js'
 import { fetchOpenMeteoArchive } from '../services/openMeteo.js'
-import { fwiStep, fwiSeries, INITIAL_STATE, fwiToRiskLevel, type Weather } from '../services/fwi.js'
+import { fwiSeries, INITIAL_STATE, fwiToRiskLevel, type Weather } from '../services/fwi.js'
 import { loadBulgariaBoundaryGeoJSON } from '../services/bulgariaBoundary.js'
 import {
   BULGARIA_BBOX,
@@ -176,7 +176,8 @@ function nearestWeather<T>(
   lat: number, lon: number,
   weatherMap: Map<string, T>
 ): T | undefined {
-  const key = `${(Math.round(lat * 2) / 2).toFixed(1)},${(Math.round(lon * 2) / 2).toFixed(1)}`
+  const inv = 1 / METEO_STEP
+  const key = `${(Math.round(lat * inv) / inv).toFixed(1)},${(Math.round(lon * inv) / inv).toFixed(1)}`
   if (weatherMap.has(key)) return weatherMap.get(key)
   let best: string | undefined
   let bestDist = Infinity
@@ -262,7 +263,7 @@ export default async function riskRoutes(app: FastifyInstance) {
     const [day] = await sql`
       SELECT detected_at::text AS date, COUNT(*)::int AS count
       FROM fires
-      WHERE detected_at >= DATE '${FIRMS_HISTORY_START}'
+      WHERE detected_at >= ${FIRMS_HISTORY_START}::date
       GROUP BY detected_at
       ORDER BY COUNT(*) DESC, detected_at DESC
       LIMIT 1
