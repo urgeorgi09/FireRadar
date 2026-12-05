@@ -2,10 +2,11 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import sql from '../db/client.js'
 import { requireActiveUser } from '../services/authorization.js'
+import { BULGARIA_BBOX } from '../config.js'
 
 const TowerAlertSchema = z.object({
-  lat:        z.number().min(41).max(44),
-  lon:        z.number().min(22).max(29),
+  lat:        z.number().min(BULGARIA_BBOX.minLat).max(BULGARIA_BBOX.maxLat),
+  lon:        z.number().min(BULGARIA_BBOX.minLon).max(BULGARIA_BBOX.maxLon),
   confidence: z.number().min(0).max(1).default(0.8),
 })
 
