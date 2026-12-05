@@ -16,6 +16,7 @@ import sql from '../db/client.js'
 import { generateSensorApiKey, hashSensorApiKey } from '../services/sensorApiKey.js'
 import { requireActiveUser } from '../services/authorization.js'
 import { loadBulgariaBoundaryGeoJSON } from '../services/bulgariaBoundary.js'
+import { BULGARIA_BBOX } from '../config.js'
 
 // Зарежда веднъж при стартиране — не при всяка заявка
 let _boundary: string | null = null
@@ -25,8 +26,8 @@ function loadBoundary(): string {
 }
 
 const AlertPayloadSchema = z.object({
-  lat:             z.number().min(41).max(44),
-  lon:             z.number().min(22).max(29),
+  lat:             z.number().min(BULGARIA_BBOX.minLat).max(BULGARIA_BBOX.maxLat),
+  lon:             z.number().min(BULGARIA_BBOX.minLon).max(BULGARIA_BBOX.maxLon),
   confidence:      z.number().min(0).max(1).default(0.8),
   smoke_density:   z.number().optional(),   // 0-1, опционален сензорен показател
   temperature:     z.number().optional(),   // °C от термален сензор

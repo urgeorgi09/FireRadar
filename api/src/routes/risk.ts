@@ -29,6 +29,14 @@ import { predictRisk } from '../services/model.js'
 import { fetchOpenMeteoArchive } from '../services/openMeteo.js'
 import { fwiStep, fwiSeries, INITIAL_STATE, fwiToRiskLevel, type Weather } from '../services/fwi.js'
 import { loadBulgariaBoundaryGeoJSON } from '../services/bulgariaBoundary.js'
+import {
+  BULGARIA_BBOX,
+  METEO_STEP,
+  CELL_STEP,
+  FIRMS_HISTORY_START,
+  REPLAY_CACHE_TTL_MS,
+  REPLAY_CACHE_MAX_ENTRIES,
+} from '../config.js'
 
 type ReplayCell = {
   id: number
@@ -44,8 +52,6 @@ type ReplayCell = {
   forecast_at: string
 }
 
-const REPLAY_CACHE_TTL_MS = 30 * 60 * 1000
-const REPLAY_CACHE_MAX_ENTRIES = 10
 const replayCache = new Map<string, { expiresAt: number; cells: ReplayCell[] }>()
 
 // ---------- helpers ----------
@@ -256,7 +262,7 @@ export default async function riskRoutes(app: FastifyInstance) {
     const [day] = await sql`
       SELECT detected_at::text AS date, COUNT(*)::int AS count
       FROM fires
-      WHERE detected_at >= DATE '2024-01-01'
+      WHERE detected_at >= DATE '${FIRMS_HISTORY_START}'
       GROUP BY detected_at
       ORDER BY COUNT(*) DESC, detected_at DESC
       LIMIT 1
@@ -290,8 +296,8 @@ export default async function riskRoutes(app: FastifyInstance) {
     config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
   }, async (req, reply) => {
     const { date } = req.params as { date: string }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < '2024-01-01')
-      return reply.status(400).send({ error: 'FIRMS данните са налични от 2024-01-01' })
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < FIRMS_HISTORY_START)
+      return reply.status(400).send({ error: `FIRMS данните са налични от ${FIRMS_HISTORY_START}` })
     const day = new Date(`${date}T00:00:00Z`)
     if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== date)
       return reply.status(400).send({ error: 'Невалидна дата' })
@@ -323,8 +329,8 @@ export default async function riskRoutes(app: FastifyInstance) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
       return reply.status(400).send({ error: 'Невалидна дата — използвай YYYY-MM-DD' })
 
-    if (date < '2024-01-01')
-      return reply.status(400).send({ error: 'Тестовият период започва на 2024-01-01' })
+    if (date < FIRMS_HISTORY_START)
+      return reply.status(400).send({ error: `Тестовият период започва на ${FIRMS_HISTORY_START}` })
 
     const requested = new Date(date)
     if (Number.isNaN(requested.getTime()) || requested.toISOString().slice(0, 10) !== date)
@@ -346,8 +352,10 @@ export default async function riskRoutes(app: FastifyInstance) {
 
     // Fetch от Archive API с 30-дневно затопляне
     const repPoints: { lat: number; lon: number }[] = []
-    for (let la = 41.3; la <= 44.0; la += 0.5)
-      for (let lo = 22.5; lo <= 28.5; lo += 0.5)
+    const latStart = Math.ceil(BULGARIA_BBOX.minLat / METEO_STEP) * METEO_STEP
+    const lonStart = Math.ceil(BULGARIA_BBOX.minLon / METEO_STEP) * METEO_STEP
+    for (let la = latStart; la <= BULGARIA_BBOX.maxLat; la += METEO_STEP)
+      for (let lo = lonStart; lo <= BULGARIA_BBOX.maxLon; lo += METEO_STEP)
         repPoints.push({ lat: +la.toFixed(1), lon: +lo.toFixed(1) })
 
     let weatherMap: Awaited<ReturnType<typeof fetchArchiveBatch>>
@@ -479,7 +487,7 @@ export default async function riskRoutes(app: FastifyInstance) {
     const startCell = byId.get(cell_id)
     if (!startCell) return reply.status(404).send({ error: 'Клетката не е намерена' })
 
-    const STEP = 0.1
+    const STEP = CELL_STEP
     const grid = new Map<string, number>()
     for (const c of cells) {
       grid.set(`${Math.round(c.lat * 10)},${Math.round(c.lon * 10)}`, c.id)

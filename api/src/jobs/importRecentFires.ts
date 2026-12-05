@@ -1,8 +1,9 @@
 import sql from '../db/client.js'
 import { loadBulgariaBoundaryGeoJSON } from '../services/bulgariaBoundary.js'
+import { FIRMS_BBOX, FIRMS_NRT_PRODUCTS, BULGARIA_BBOX } from '../config.js'
 
-const BBOX = '22.36,41.24,28.61,44.21'
-const PRODUCTS = ['VIIRS_SNPP_NRT', 'VIIRS_NOAA20_NRT', 'VIIRS_NOAA21_NRT']
+const BBOX = FIRMS_BBOX
+const PRODUCTS = FIRMS_NRT_PRODUCTS
 const REQUEST_TIMEOUT_MS = 20_000
 const MAX_ATTEMPTS = 3
 
@@ -73,8 +74,8 @@ export function parseRecentFirmsCsv(csv: string): RecentFire[] {
     const acquisitionHour = Number(acquisitionTime.slice(0, 2))
     const acquisitionMinute = Number(acquisitionTime.slice(2))
     if (
-      !Number.isFinite(lat) || lat < 41.24 || lat > 44.21 ||
-      !Number.isFinite(lon) || lon < 22.36 || lon > 28.61 ||
+      !Number.isFinite(lat) || lat < BULGARIA_BBOX.minLat || lat > BULGARIA_BBOX.maxLat ||
+      !Number.isFinite(lon) || lon < BULGARIA_BBOX.minLon || lon > BULGARIA_BBOX.maxLon ||
       !validDate(detectedAt) || !/^\d{4}$/.test(acquisitionTime) ||
       acquisitionHour > 23 || acquisitionMinute > 59 ||
       !confidence || !satellite || !instrument

@@ -9,6 +9,7 @@ import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import sql from '../db/client.js'
 import { loadBulgariaBoundaryGeoJSON } from '../services/bulgariaBoundary.js'
+import { BULGARIA_BBOX, CELL_STEP } from '../config.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 // dist/jobs/ -> ../../../data/  (локално) или /app/data/ (Docker volume)
@@ -72,11 +73,11 @@ export async function generateCells() {
   const boundaryGeoJSON = loadBulgariaBoundaryGeoJSON()
   console.log('  [OK] Граница на България заредена за ST_Intersects')
 
-  const STEP = 0.1
+  const STEP = CELL_STEP
   const candidates: { lat: number; lon: number }[] = []
 
-  for (let lat = 41.24; lat < 44.21; lat += STEP) {
-    for (let lon = 22.36; lon < 28.61; lon += STEP) {
+  for (let lat = BULGARIA_BBOX.minLat; lat < BULGARIA_BBOX.maxLat; lat += STEP) {
+    for (let lon = BULGARIA_BBOX.minLon; lon < BULGARIA_BBOX.maxLon; lon += STEP) {
       const centerLat = +(lat + STEP / 2).toFixed(4)
       const centerLon = +(lon + STEP / 2).toFixed(4)
       candidates.push({ lat: centerLat, lon: centerLon })

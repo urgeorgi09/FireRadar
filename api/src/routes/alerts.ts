@@ -5,8 +5,7 @@ import { loadBulgariaBoundaryGeoJSON } from '../services/bulgariaBoundary.js'
 import { verifyTurnstile } from '../services/turnstile.js'
 import { requireActiveUser } from '../services/authorization.js'
 import { startDroneAnimation } from './drones.js'
-
-const SYSTEM_ACTOR = 'system@fireradar-bg.org'
+import { SYSTEM_ACTOR, BULGARIA_BBOX } from '../config.js'
 
 const XML_ESCAPE_MAP: Record<string, string> = {
   '<': '&lt;',
@@ -22,11 +21,11 @@ function escapeXml(value: string): string {
 
 const AlertSchema = z.object({
   lat: z.number()
-    .min(41.24, 'Координатата е извън България (N)')
-    .max(44.21, 'Координатата е извън България (N)'),
+    .min(BULGARIA_BBOX.minLat, 'Координатата е извън България (N)')
+    .max(BULGARIA_BBOX.maxLat, 'Координатата е извън България (N)'),
   lon: z.number()
-    .min(22.36, 'Координатата е извън България (E)')
-    .max(28.61, 'Координатата е извън България (E)'),
+    .min(BULGARIA_BBOX.minLon, 'Координатата е извън България (E)')
+    .max(BULGARIA_BBOX.maxLon, 'Координатата е извън България (E)'),
   description: z.string()
     .max(500, 'Описанието е прекалено дълго (макс. 500 знака)')
     .optional(),

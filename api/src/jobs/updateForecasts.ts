@@ -11,11 +11,14 @@
 import sql from '../db/client.js'
 import { predictRisk, type PredictInput } from '../services/model.js'
 import { fwiSeries, INITIAL_STATE, type Weather } from '../services/fwi.js'
+import { BULGARIA_BBOX, METEO_STEP } from '../config.js'
 
 function getRepresentativePoints() {
   const points: { lat: number; lon: number }[] = []
-  for (let lat = 41.3; lat <= 44.1; lat += 0.5) {
-    for (let lon = 22.5; lon <= 28.5; lon += 0.5) {
+  const latStart = Math.ceil(BULGARIA_BBOX.minLat / METEO_STEP) * METEO_STEP
+  const lonStart = Math.ceil(BULGARIA_BBOX.minLon / METEO_STEP) * METEO_STEP
+  for (let lat = latStart; lat <= BULGARIA_BBOX.maxLat; lat += METEO_STEP) {
+    for (let lon = lonStart; lon <= BULGARIA_BBOX.maxLon; lon += METEO_STEP) {
       points.push({ lat: +lat.toFixed(1), lon: +lon.toFixed(1) })
     }
   }
