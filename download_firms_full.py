@@ -23,7 +23,7 @@ def date_range(start: date, end: date, chunk: int):
 def download(key: str):
     OUT.parent.mkdir(exist_ok=True)
     frames = []
-    start, end = date(2018, 1, 1), date(2025, 6, 30)
+    start, end = date(2018, 1, 1), date(2024, 12, 31)
     chunks = list(date_range(start, end, 5))  # SP позволява макс 5 дни
     print(f"Общо заявки: {len(chunks)}")
 
