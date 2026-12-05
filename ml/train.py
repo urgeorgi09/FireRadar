@@ -94,7 +94,30 @@ def build_cell_grid(clc_centroids: list[tuple[float, float, int]]) -> list[dict]
     from shapely import get_dimensions
     from shapely.geometry import box, shape
 
-    boundary_data = json.loads((DATA_DIR / "bulgaria_boundary.geojson").read_text(encoding="utf-8"))
+    boundary_path = DATA_DIR / "bulgaria_boundary.geojson"
+    if not boundary_path.exists():
+        print("  [WARN] bulgaria_boundary.geojson не е намерен — използвам bbox на България")
+        # Fallback: груб bbox без точна граница
+        cells = []
+        lat = CELL_MIN_LAT
+        while lat < CELL_MAX_LAT:
+            lon = CELL_MIN_LON
+            while lon < CELL_MAX_LON:
+                cells.append({"lat": round(lat + CELL_STEP / 2, 4), "lon": round(lon + CELL_STEP / 2, 4)})
+                lon += CELL_STEP
+            lat += CELL_STEP
+        if clc_centroids:
+            points = np.asarray([(r[0], r[1]) for r in clc_centroids], dtype=np.float32)
+            vegetation = np.asarray([r[2] for r in clc_centroids], dtype=np.int8)
+            for cell in cells:
+                d = np.square(points[:, 0] - cell["lat"]) + np.square(points[:, 1] - cell["lon"])
+                cell["veg_type"] = int(vegetation[int(np.argmin(d))])
+        else:
+            for cell in cells:
+                cell["veg_type"] = 4
+        return cells
+
+    boundary_data = json.loads(boundary_path.read_text(encoding="utf-8"))
     if boundary_data.get("type") == "FeatureCollection":
         from shapely.ops import unary_union
         boundary = unary_union([shape(feature["geometry"]) for feature in boundary_data["features"]])
@@ -136,6 +159,12 @@ def build_cell_grid(clc_centroids: list[tuple[float, float, int]]) -> list[dict]
 # ── 1. FIRMS ──────────────────────────────────────────────────────────────────
 def load_firms() -> pd.DataFrame:
     path = DATA_DIR / "firms_bulgaria_2018_2025.csv"
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Липсва {path}.\n"
+            "Свали данните първо:\n"
+            "  python download_firms_full.py --firms-key YOUR_KEY"
+        )
     print(f"  Зареждам FIRMS от {path}...")
     df = pd.read_csv(path, parse_dates=["acq_date"])
     df = df[df["acq_date"] < "2025-01-01"]   # само до края на 2024

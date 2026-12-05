@@ -120,9 +120,6 @@ function idwWeather(
 }
 
 export async function updateForecasts() {
-  await sql`ALTER TABLE risk_forecasts ADD COLUMN IF NOT EXISTS risk_score DOUBLE PRECISION`
-  await sql`ALTER TABLE risk_forecasts ADD COLUMN IF NOT EXISTS risk_source TEXT`
-
   const cells = await sql<{ id: number; lat: number; lon: number; veg_type: number }[]>`
     SELECT id, lat, lon, veg_type FROM cells ORDER BY id
   `
