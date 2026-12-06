@@ -1,4 +1,4 @@
-# FireRadar — технически справочник на проекта
+﻿# FireRadar — технически справочник на проекта
 
 Документът описва кода и конфигурацията на проекта към 15 ноември 2026 г.: архитектурата, потока на данните, наличните функции, ограниченията и препоръчителните стъпки за работа. Системата е на живо на **https://fireradar-bg.org** (публична карта) и **https://admin.fireradar-bg.org** (екипен вход).
 
@@ -441,51 +441,7 @@ Build/test командите не потвърждават DNS, Cloudflare Tunn
 18. **Браузърна проверка и CSP.** При предишна проверка на ширина 360 px не е имало хоризонтален overflow и контролите/легендата са били достъпни в долната лента. CARTO Positron light basemap е визуално проверен в браузър, но не и на физически проектор. При предишна локална проверка картата е зареждала клетките, worker asset-ът е връщал `200` с `application/javascript`, а `/map` CSP е съдържал `script-src 'self' https://challenges.cloudflare.com`. Тези наблюдения не потвърждават текущо състояние; при CSP проблем провери всички response headers и дали browser extension добавя отделна политика. Turnstile smoke test изисква Cloudflare тестови ключове или валидна конфигурация.
 19. **Известия към граждани.** В текущия код няма Telegram бот, notification queue или автоматични известия към граждани.
 
-## 13. Следващи стъпки — препоръчан ред
-
-### Етап A — Преди production разгръщане
-
-1. Потвърди кой сървър ще се използва, неговата OS/архитектура, наличното място и изходящата мрежова свързаност за Cloudflare Tunnel; публичен входящ IP не е задължителен за този модел.
-2. Направи отделен `.env` на сървъра за публикуване. Генерирай нова силна `JWT_SECRET` и `POSTGRES_PASSWORD`; никога не използвай стойности от локалния `.env`.
-3. Ако пренасяш съществуваща DB volume, направи dump/backup и смени PostgreSQL role password контролирано преди да смениш API connection string-а.
-4. Ротирай всяка тайна, за която има съмнение, че е била изложена. Задай `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `DISPATCHER_EMAIL`, `DISPATCHER_PASSWORD` и изпълни `npm run provision:users` през API контейнера. Съществуващите екипни акаунти ще бъдат обновени, legacy citizen seed-ът ще бъде изтрит; не създавай публичен граждански login.
-5. Създай Turnstile site и secret keys за exact hostnames `fireradar-bg.org`, `www.fireradar-bg.org` и `admin.fireradar-bg.org`; запиши ги като server secrets.
-6. Провери root `.dockerignore` и `web/.dockerignore`: runtime data се монтират отделно, а нужните ONNX assets остават в API image-а. Не качвай тайни.
-
-### Етап B — DNS и Cloudflare Tunnel
-
-1. Настрой Cloudflare DNS и Tunnel hostnames за `fireradar-bg.org`, `www.fireradar-bg.org` и `admin.fireradar-bg.org`, насочени към Caddy на вътрешен порт 80.
-2. Осигури валиден `TUNNEL_TOKEN` и изходяща мрежова свързаност за `cloudflared`; публичният HTTPS се прекратява от Cloudflare.
-3. Провери hostname routing към `/api`, `/docs` и SPA fallback. Caddyfile не настройва TLS сертификати или HTTP→HTTPS redirect.
-4. Потвърди DNS и Tunnel състоянието отвън преди обявяване на услугата.
-5. Не излагай PostgreSQL, API, Nginx или Caddy директно към Internet; текущият Compose публикува dev портовете към loopback, а Caddy е вътрешен за Docker мрежата.
-
-### Етап C — Smoke tests преди публично обявяване
-
-1. `GET /health` и `/docs` през production hostname.
-2. Публичният map да зареди cells; replay/fire endpoints да върнат данни за валидна дата.
-3. Админ hostname да покаже login, а не административни данни преди вход.
-4. Admin login: users/audit/stats/sensors; dispatcher login: operations/alerts, но `/admin/*` трябва да бъде 403.
-5. Публичен сигнал: Turnstile pass, bad token rejection, coordinate-outside-Bulgaria rejection, length validation, rate-limit response.
-6. Проверка, че анонимния reporter email/user id не се показва; алертите се виждат само от staff endpoint.
-7. Повторно стартиране на контейнерите да не губи PostgreSQL volume или FIRMS data; провери отделно конфигурацията и свързаността на Cloudflare Tunnel.
-8. Проверка на logs за ключове, лични данни, CAPTCHA token или пълни sensor API keys — те не трябва да се логват.
-
-### Етап D — Оперативна готовност
-
-1. Настрой дневни backups на PostgreSQL и периодично пробвай restore.
-2. Добави uptime/health monitoring, alerting за API/db/container restarts, disk space и forecast job failure.
-3. Определи retention policy за alerts, raw geodata, logs и audit entries.
-4. Свържи `MIGRATION_TEST_DATABASE_URL` към PostGIS service в CI, така че migration integration test-ът реално да се изпълнява; добавяй бъдещите промени по номериран ред.
-5. Прегледай модела за заплахи след въвеждането на httpOnly бисквитки: провери дали CSP, Caddy headers и Cloudflare настройките работят коректно с `SameSite=Lax`.
-6. Направи Git secret scan от действителното репозитори и ротирай всички ключове, които са били committed или попаднали в стар image.
-7. Разшири тестовете с k6 натоварване, dependency/security review и браузърни CSP проверки; API/web CI build, lint, tests и Docker builds вече са добавени.
-8. Преобучаването на ниво клетка-ден е завършено; следващо е повторно обучение при нови данни и проверка на дрейфа, като навсякъде се запазва надписът „относителен риск“.
-9. Направи визуален преглед на светъл екран/проектор, легендата и режимните цветове. За проверка на нови FIRMS данни е нужна валидна `FIRMS_MAP_KEY`; за Turnstile използвай Cloudflare тестови ключове, не production secret.
-10. Ако системата ще влияе на реална пожарна реакция, добави оперативни процедури, човешко потвърждение, произход/актуалност на данните и официално предупреждение за 112; не третирай симулацията като реален диспечерски канал.
-11. Добавяй канали за граждански известия само след като са определени изискванията, privacy поведението и оперативният процес.
-
-## 14. Команди за работа
+## 13. Команди за работа
 
 Командите от корена на проекта в текущата Windows среда:
 

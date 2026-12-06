@@ -300,7 +300,29 @@ export default async function droneRoutes(app: FastifyInstance) {
     if (!parsed.success) return reply.status(400).send({ error: 'Невалиден статус' })
     const { status, current_lat, current_lon } = parsed.data
 
+    // State machine: idle → en_route
+    //                en_route → inspecting | firefighting | returning
+    //                inspecting | firefighting → returning
+    //                returning → idle
+    //                Диспечерът може да принуди връщане (всеки статуси → idle)
+    const ALLOWED: Record<string, string[]> = {
+      idle:        ['en_route'],
+      en_route:    ['inspecting', 'firefighting', 'returning', 'idle'],
+      inspecting:  ['returning', 'idle'],
+      firefighting:['returning', 'idle'],
+      returning:   ['idle'],
+    }
+
     const updated = await sql.begin(async tx => {
+      const [current] = await tx<{ id: number; status: string }[]>`
+        SELECT id, status FROM drones WHERE id = ${id} FOR UPDATE
+      `
+      if (!current) return { ok: false as const, error: 'Дронът не е намерен', code: 404 as const }
+      if (!ALLOWED[current.status]?.includes(status))
+        return { ok: false as const,
+          error: `Преходът ${current.status} → ${status} не е позволен`,
+          code: 409 as const }
+
       const [drone] = await tx`
         UPDATE drones SET
           status       = ${status},
@@ -315,22 +337,22 @@ export default async function droneRoutes(app: FastifyInstance) {
             ), 4326)
             ELSE current_geom
           END,
-          tower_alert_id = CASE WHEN ${status} = 'idle' THEN NULL ELSE tower_alert_id END,
+          tower_alert_id   = CASE WHEN ${status} = 'idle' THEN NULL ELSE tower_alert_id END,
           citizen_alert_id = CASE WHEN ${status} = 'idle' THEN NULL ELSE citizen_alert_id END,
           updated_at   = NOW()
         WHERE id = ${id}
         RETURNING id, name, status, current_lat, current_lon
       `
-      if (!drone) return null
+      if (!drone) throw new Error('Failed to update drone status')
       await tx`
         INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
         VALUES (${actor.id}, ${actor.email}, 'drone_status_changed', ${id},
-          ${sql.json({ status })})
+          ${sql.json({ from: current.status, to: status })})
       `
-      return drone
+      return { ok: true as const, drone }
     })
-    if (!updated) return reply.status(404).send({ error: 'Дронът не е намерен' })
-    return updated
+    if (!updated.ok) return reply.status(updated.code).send({ error: updated.error })
+    return updated.drone
   })
 }
 

@@ -79,22 +79,39 @@ export default async function towerRoutes(app: FastifyInstance) {
     if (!parsed.success) return reply.status(400).send({ error: 'Невалиден статус' })
     const { status } = parsed.data
 
+    // State machine: pending → confirmed | false_alarm
+    //                confirmed → extinguished
+    //                false_alarm, extinguished → (терминални)
+    const ALLOWED: Record<string, string[]> = {
+      pending:     ['confirmed', 'false_alarm'],
+      confirmed:   ['extinguished'],
+      false_alarm: [],
+      extinguished:[],
+    }
+
     const updated = await sql.begin(async tx => {
-      const [alert] = await tx`
-        UPDATE tower_alerts
-        SET status = ${status}, updated_at = NOW()
-        WHERE id = ${id}
-        RETURNING *
+      const [current] = await tx<{ id: number; status: string }[]>`
+        SELECT id, status FROM tower_alerts WHERE id = ${id} FOR UPDATE
       `
-      if (!alert) return null
+      if (!current) return { ok: false as const, error: 'Сигналът не е намерен', code: 404 as const }
+      if (!ALLOWED[current.status]?.includes(status))
+        return { ok: false as const,
+          error: `Преходът ${current.status} → ${status} не е позволен`,
+          code: 409 as const }
+
+      const [alert] = await tx`
+        UPDATE tower_alerts SET status = ${status}, updated_at = NOW()
+        WHERE id = ${id} RETURNING *
+      `
+      if (!alert) throw new Error('Failed to update tower alert')
       await tx`
         INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
         VALUES (${user.id}, ${user.email}, ${`tower_alert_${status}`}, ${id},
-          ${sql.json({ status })})
+          ${sql.json({ from: current.status, to: status })})
       `
-      return alert
+      return { ok: true as const, alert }
     })
-    if (!updated) return reply.status(404).send({ error: 'Сигналът не е намерен' })
-    return updated
+    if (!updated.ok) return reply.status(updated.code).send({ error: updated.error })
+    return updated.alert
   })
 }
