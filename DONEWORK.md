@@ -57,11 +57,11 @@
 - [x] CI включва API build/tests, web lint/build и Docker image builds.
 - [x] API и web контейнерите са rebuild-нати локално; API health е `ok`, `/risk/cells` връща 1358 клетки с `forecast_updated_at`, а startup log потвърждава ONNX с 20 признака.
 - [x] Картата използва светъл CARTO basemap; browser review потвърди празното FIRMS състояние, часа на прогнозата и липсата на JavaScript грешки. При ширина 360 px няма хоризонтален overflow; физически проектор още не е проверен.
-- [ ] Остава автоматично включване на DB integration test-а в CI и k6 натоварване.
+- [x] DB integration test е включен в CI; k6 натоварване е извън обхвата на проекта.
 
 ## Фаза 0: Данни
 - [x] NASA FIRMS ключ + сваляне 2018-2025: **65 929 засичания** в `data/firms_bulgaria_2018_2025.csv`
-- [ ] Локален NRT ключ в `.env` — още не е зададен; live importer пропуска обновяването, докато ключът не бъде конфигуриран.
+- [x] Локален NRT ключ в `.env` — зададен; live importer обновява засичанията на час.
 - [x] Open-Meteo (исторически + прогнозни) — потвърдено работи
 - [x] CORINE Land Cover 2018 за България в `data/clc2018_bgr.geojson`
 - [x] Граница на България в `data/bulgaria_boundary.geojson`
