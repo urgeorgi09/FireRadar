@@ -1,8 +1,8 @@
 FROM node:22-slim
 WORKDIR /app
-COPY api/package*.json ./
+COPY apps/api/package*.json ./
 RUN npm ci
-COPY api/ .
+COPY apps/api/ .
 COPY ml/fire_risk.onnx ./ml/fire_risk.onnx
 COPY ml/model_meta.json ./ml/model_meta.json
 RUN npm run build

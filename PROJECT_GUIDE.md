@@ -192,7 +192,7 @@ Compose изисква `JWT_SECRET`, `POSTGRES_PASSWORD` и `TUNNEL_TOKEN` от 
 
 ## 6. API endpoint-ите
 
-В `api/src/index.ts` route модулите се монтират със следните prefix-и. Fastify слуша на порт 3000 вътре в контейнера; Compose публикува localhost порт 3001. Production Caddy препраща `/api/...` към същите API пътища, като премахва `/api` префикса.
+В `apps/api/src/index.ts` route модулите се монтират със следните prefix-и. Fastify слуша на порт 3000 вътре в контейнера; Compose публикува localhost порт 3001. Production Caddy препраща `/api/...` към същите API пътища, като премахва `/api` префикса.
 
 | Prefix | Endpoint-и | Роля / цел |
 |---|---|---|
@@ -217,7 +217,7 @@ Compose изисква `JWT_SECRET`, `POSTGRES_PASSWORD` и `TUNNEL_TOKEN` от 
 
 ## 7. База данни
 
-Основната схема е в [api/src/db/schema.sql](./api/src/db/schema.sql), а началните демо записи са в [api/src/db/seed.sql](./api/src/db/seed.sql).
+Основната схема е в [apps/api/src/db/schema.sql](./apps/api/src/db/schema.sql), а началните демо записи са в [apps/api/src/db/seed.sql](./apps/api/src/db/seed.sql).
 
 | Таблица | Роля |
 |---|---|
@@ -238,9 +238,9 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 ### Schema change-ове и migration бележки
 
 - `schema.sql` се монтира като Docker init script и PostgreSQL изпълнява init файловете само при първо създаване на data volume.
-- `migrate2.sql` е исторически ръчен файл за active/audit/key таблици; новите стартирания използват идемпотентната миграция от `api/src/db/migrate.ts`.
+- `migrate2.sql` е исторически ръчен файл за active/audit/key таблици; новите стартирания използват идемпотентната миграция от `apps/api/src/db/migrate.ts`.
 - Кодът съдържа и някои идемпотентни `ADD COLUMN IF NOT EXISTS` операции при job стартиране.
-- `api/src/db/migrate.ts` пуска номерираните миграции за sensor key hashing, връзките между граждански сигнали и дронове и статуса за угасен сигнал в транзакция преди API listen. За всички бъдещи schema промени са нужни номерирани миграции и процедури за backup/restore; `schema.sql` не се изпълнява повторно върху съществуващ volume.
+- `apps/api/src/db/migrate.ts` пуска номерираните миграции за sensor key hashing, връзките между граждански сигнали и дронове и статуса за угасен сигнал в транзакция преди API listen. За всички бъдещи schema промени са нужни номерирани миграции и процедури за backup/restore; `schema.sql` не се изпълнява повторно върху съществуващ volume.
 
 ## 8. Frontend: какво показва всеки екран
 
@@ -285,8 +285,8 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 | [Caddyfile](./Caddyfile) | Reverse proxy към API/docs/web на вътрешен HTTP порт 80; публичният HTTPS се прекратява от Cloudflare Tunnel. |
 | [docker-compose.yml](./docker-compose.yml) | Контейнери, env wiring, loopback-публикуване на dev портове, мрежи, volumes и DB healthcheck. Няма production profile; пълният стек включва Caddy и Cloudflare Tunnel. Изисква root `.env`. |
 | [.dockerignore](./.dockerignore) | Изключва secrets, dependencies, build output и runtime geodata от root API image context-а. |
-| [api/.dockerignore](./api/.dockerignore) | Защитава самостоятелния API Dockerfile при build с `api/` като context. |
-| [web/.dockerignore](./web/.dockerignore) | Изключва secrets, dependencies, build output и logs от web image context-а. |
+| [apps/api/.dockerignore](./apps/api/.dockerignore) | Защитава самостоятелния API Dockerfile при build с `apps/api/` като context. |
+| [apps/web/.dockerignore](./apps/web/.dockerignore) | Изключва secrets, dependencies, build output и logs от web image context-а. |
 | [.gitignore](./.gitignore) | Изключва dependencies, build output, `.env`, CSV/GeoTIFF. |
 | [requirements.txt](./requirements.txt) | Python библиотеки за geodata/download/ML pipeline. |
 | [download_firms_full.py](./download_firms_full.py) | Изтегля VIIRS FIRMS засичания за България на части и записва CSV; API ключ се подава като CLI аргумент. |
@@ -298,83 +298,83 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 | `docs/` | Папката в текущата инвентаризация е празна. |
 | `.github/workflows/ci.yml` | GitHub Actions workflow; детайлите са описани по-долу. |
 | `data/` | Входни геоданни, FIRMS и метео кешове; не са изходен код. |
-| `api/` | Fastify API, SQL схема, jobs и услуги. |
-| `web/` | React SPA, nginx static server и Vite development configuration. |
+| `apps/api/` | Fastify API, SQL схема, jobs и услуги. |
+| `apps/web/` | React SPA, nginx static server и Vite development configuration. |
 | `ml/` | Training script, ONNX бинарник и metadata. |
 
 ### API файлове
 
 | Файл | Какво прави |
 |---|---|
-| [api/src/index.ts](./api/src/index.ts) | Copyright/SPDX заглавка и сглобяване на Fastify: Helmet CSP, глобален rate limit, exact-origin CORS allowlist, trusted proxy конфигурация, 15-минутни JWT, Swagger и route modules. Пуска миграциите преди listen; зарежда модел/FIRMS/клетки/прогнози и обновява прогнозите и FIRMS NRT на час. |
-| [api/src/db/client.ts](./api/src/db/client.ts) | Създава един `postgres` клиент от `DATABASE_URL`, pool max 10. |
-| [api/src/db/schema.sql](./api/src/db/schema.sql) | PostGIS extension, таблици, foreign keys, checks и spatial/audit индекси. |
-| [api/src/db/seed.sql](./api/src/db/seed.sql) | 8 примерни кули, 8 примерни дрона и покривни зони; seed-ът вече не създава тестови потребители. |
-| [api/src/db/migrate.ts](./api/src/db/migrate.ts) | Идемпотентни, транзакционни schema migrations, включително миграция на sensor API keys към SHA-256. |
-| [api/src/scripts/provisionUsers.ts](./api/src/scripts/provisionUsers.ts) | Създава/обновява admin и dispatcher от environment credentials и изтрива стария citizen seed акаунт, като запазва свързаните сигнали. |
-| [api/src/routes/auth.ts](./api/src/routes/auth.ts) | `POST /login` задава httpOnly `access_token`, `refresh_token` и `XSRF-TOKEN` бисквитки. `POST /refresh` чете refresh бисквитката и издава нови. `POST /logout` изтрива и трите. `GET /me` верифицира access бисквитката. Login отказва citizen и неактивни акаунти. |
-| [api/src/services/authorization.ts](./api/src/services/authorization.ts) | Чете JWT от httpOnly бисквитка или Bearer header (обратна съвместимост за тестове); verifies active flag и роля от базата; проверява CSRF double-submit за POST/PATCH/PUT/DELETE. |
-| [api/src/services/sensorApiKey.ts](./api/src/services/sensorApiKey.ts) | Генерира и SHA-256 хешира ключовете за сензори. |
-| [api/src/routes/risk.ts](./api/src/routes/risk.ts) | Cells, FIRMS recent/date/top-date, replay/cache (до 10 дати; 3 заявки/минута), Archive API batching/nearest weather и fire-spread simulation (3 заявки/минута). |
-| [api/src/routes/alerts.ts](./api/src/routes/alerts.ts) | Публични сигнали с Zod, Bulgaria boundary validation, Turnstile/IP rate limit; staff list/update и транзакционен audit. |
-| [api/src/routes/towers.ts](./api/src/routes/towers.ts) | Кули, покривни зони и tower alert create/list/status endpoints; всички маршрути са само за активен dispatcher/admin, промените се записват транзакционно в audit log. |
-| [api/src/routes/drones.ts](./api/src/routes/drones.ts) | Ops-only drone list, транзакционно изпращане на recon/tanker, audit за изпращане и ръчни статус промени, плюс интерполация по таймер. |
-| [api/src/routes/sensors.ts](./api/src/routes/sensors.ts) | SHA-256 X-API-Key ingest, демо генератор на сигнал и admin key management; суровият ключ се връща само при създаване. |
-| [api/src/routes/admin.ts](./api/src/routes/admin.ts) | Admin-only потребители, роли, active flags, audit и системна статистика. |
-| [api/src/jobs/generateCells.ts](./api/src/jobs/generateCells.ts) | Чете boundary/CLC, формира spatial lookup и генерира/попълва PostGIS cells вътре в границата. |
-| [api/src/jobs/importFires.ts](./api/src/jobs/importFires.ts) | Исторически CSV парсер и пакетен импорт с уникален `source_id`. |
-| [api/src/jobs/importRecentFires.ts](./api/src/jobs/importRecentFires.ts) | Почасов NASA FIRMS VIIRS NRT импорт от Suomi-NPP, NOAA-20 и NOAA-21: API key от environment, timeout/retry, high/nominal confidence, редова валидация, PostGIS филтър по граница и stable `source_id` дедупликация. Временен FIRMS отказ за един продукт се логва, без да блокира импорт от другите или спира API. |
-| [api/src/jobs/updateForecasts.ts](./api/src/jobs/updateForecasts.ts) | Тегли прогноза на представителни точки, пресмята FWI/ML за клетките и пакетно upsert-ва forecast редове. |
-| [api/src/jobs/recoverDrones.ts](./api/src/jobs/recoverDrones.ts) | При API старт връща незавършените симулационни дрон мисии в `idle` и ги позиционира обратно в базата. |
-| [api/src/services/fwi.ts](./api/src/services/fwi.ts) | TypeScript реализация на FWI компонентите, дневна памет, FWI class thresholds и обяснение на български. |
-| [api/src/services/model.ts](./api/src/services/model.ts) | Зарежда ONNX + model metadata; feature mapping, score/classification, explanation и FWI fallback. |
-| [api/src/services/openMeteo.ts](./api/src/services/openMeteo.ts) | Повторни опити, изчакване и таймаут за заявки към Open-Meteo Archive. |
-| [api/src/services/bulgariaBoundary.ts](./api/src/services/bulgariaBoundary.ts) | Зарежда и валидира boundary GeoJSON от local data или `/app/data`. |
-| [api/src/services/turnstile.ts](./api/src/services/turnstile.ts) | Server-side Cloudflare Turnstile Siteverify HTTP call; provider failure става грешка, не успешна CAPTCHA. |
-| `api/src/services/*.test.ts` | Unit тестове за FWI, ONNX/model score и fallback, Open-Meteo retry поведението и Turnstile success/failure/provider error. |
-| [api/Dockerfile](./api/Dockerfile) | API image definition за отделно build изпълнение; приема `api/` като build context, защитен от [api/.dockerignore](./api/.dockerignore). |
-| [api/Dockerfile.compose](./api/Dockerfile.compose) | Compose API image; context-ът е коренът, копира API dependency manifests и ONNX assets, после `COPY api/ .`, компилира TypeScript и пуска `dist/index.js`. Root `.dockerignore` не допуска `.env`, `node_modules` или стар `dist` в image. |
-| [api/package.json](./api/package.json) | API scripts/dependencies и SPDX package license `AGPL-3.0-only`: build, test, dev, Fastify, PostgreSQL, JWT, Zod, bcrypt, ONNX Runtime. |
-| `api/package-lock.json` | Точни dependency версии за reproducible `npm ci`. |
-| [api/tsconfig.json](./api/tsconfig.json) | API TypeScript compiler options. |
-| [api/vitest.config.ts](./api/vitest.config.ts) | Vitest test runner configuration. |
-| `api/.env` | Локална API конфигурация, ако се използва; не включвай стойности в този guide или production image. |
+| [apps/api/src/index.ts](./apps/api/src/index.ts) | Copyright/SPDX заглавка и сглобяване на Fastify: Helmet CSP, глобален rate limit, exact-origin CORS allowlist, trusted proxy конфигурация, 15-минутни JWT, Swagger и route modules. Пуска миграциите преди listen; зарежда модел/FIRMS/клетки/прогнози и обновява прогнозите и FIRMS NRT на час. |
+| [apps/api/src/db/client.ts](./apps/api/src/db/client.ts) | Създава един `postgres` клиент от `DATABASE_URL`, pool max 10. |
+| [apps/api/src/db/schema.sql](./apps/api/src/db/schema.sql) | PostGIS extension, таблици, foreign keys, checks и spatial/audit индекси. |
+| [apps/api/src/db/seed.sql](./apps/api/src/db/seed.sql) | 8 примерни кули, 8 примерни дрона и покривни зони; seed-ът вече не създава тестови потребители. |
+| [apps/api/src/db/migrate.ts](./apps/api/src/db/migrate.ts) | Идемпотентни, транзакционни schema migrations, включително миграция на sensor API keys към SHA-256. |
+| [apps/api/src/scripts/provisionUsers.ts](./apps/api/src/scripts/provisionUsers.ts) | Създава/обновява admin и dispatcher от environment credentials и изтрива стария citizen seed акаунт, като запазва свързаните сигнали. |
+| [apps/api/src/routes/auth.ts](./apps/api/src/routes/auth.ts) | `POST /login` задава httpOnly `access_token`, `refresh_token` и `XSRF-TOKEN` бисквитки. `POST /refresh` чете refresh бисквитката и издава нови. `POST /logout` изтрива и трите. `GET /me` верифицира access бисквитката. Login отказва citizen и неактивни акаунти. |
+| [apps/api/src/services/authorization.ts](./apps/api/src/services/authorization.ts) | Чете JWT от httpOnly бисквитка или Bearer header (обратна съвместимост за тестове); verifies active flag и роля от базата; проверява CSRF double-submit за POST/PATCH/PUT/DELETE. |
+| [apps/api/src/services/sensorApiKey.ts](./apps/api/src/services/sensorApiKey.ts) | Генерира и SHA-256 хешира ключовете за сензори. |
+| [apps/api/src/routes/risk.ts](./apps/api/src/routes/risk.ts) | Cells, FIRMS recent/date/top-date, replay/cache (до 10 дати; 3 заявки/минута), Archive API batching/nearest weather и fire-spread simulation (3 заявки/минута). |
+| [apps/api/src/routes/alerts.ts](./apps/api/src/routes/alerts.ts) | Публични сигнали с Zod, Bulgaria boundary validation, Turnstile/IP rate limit; staff list/update и транзакционен audit. |
+| [apps/api/src/routes/towers.ts](./apps/api/src/routes/towers.ts) | Кули, покривни зони и tower alert create/list/status endpoints; всички маршрути са само за активен dispatcher/admin, промените се записват транзакционно в audit log. |
+| [apps/api/src/routes/drones.ts](./apps/api/src/routes/drones.ts) | Ops-only drone list, транзакционно изпращане на recon/tanker, audit за изпращане и ръчни статус промени, плюс интерполация по таймер. |
+| [apps/api/src/routes/sensors.ts](./apps/api/src/routes/sensors.ts) | SHA-256 X-API-Key ingest, демо генератор на сигнал и admin key management; суровият ключ се връща само при създаване. |
+| [apps/api/src/routes/admin.ts](./apps/api/src/routes/admin.ts) | Admin-only потребители, роли, active flags, audit и системна статистика. |
+| [apps/api/src/jobs/generateCells.ts](./apps/api/src/jobs/generateCells.ts) | Чете boundary/CLC, формира spatial lookup и генерира/попълва PostGIS cells вътре в границата. |
+| [apps/api/src/jobs/importFires.ts](./apps/api/src/jobs/importFires.ts) | Исторически CSV парсер и пакетен импорт с уникален `source_id`. |
+| [apps/api/src/jobs/importRecentFires.ts](./apps/api/src/jobs/importRecentFires.ts) | Почасов NASA FIRMS VIIRS NRT импорт от Suomi-NPP, NOAA-20 и NOAA-21: API key от environment, timeout/retry, high/nominal confidence, редова валидация, PostGIS филтър по граница и stable `source_id` дедупликация. Временен FIRMS отказ за един продукт се логва, без да блокира импорт от другите или спира API. |
+| [apps/api/src/jobs/updateForecasts.ts](./apps/api/src/jobs/updateForecasts.ts) | Тегли прогноза на представителни точки, пресмята FWI/ML за клетките и пакетно upsert-ва forecast редове. |
+| [apps/api/src/jobs/recoverDrones.ts](./apps/api/src/jobs/recoverDrones.ts) | При API старт връща незавършените симулационни дрон мисии в `idle` и ги позиционира обратно в базата. |
+| [apps/api/src/services/fwi.ts](./apps/api/src/services/fwi.ts) | TypeScript реализация на FWI компонентите, дневна памет, FWI class thresholds и обяснение на български. |
+| [apps/api/src/services/model.ts](./apps/api/src/services/model.ts) | Зарежда ONNX + model metadata; feature mapping, score/classification, explanation и FWI fallback. |
+| [apps/api/src/services/openMeteo.ts](./apps/api/src/services/openMeteo.ts) | Повторни опити, изчакване и таймаут за заявки към Open-Meteo Archive. |
+| [apps/api/src/services/bulgariaBoundary.ts](./apps/api/src/services/bulgariaBoundary.ts) | Зарежда и валидира boundary GeoJSON от local data или `/app/data`. |
+| [apps/api/src/services/turnstile.ts](./apps/api/src/services/turnstile.ts) | Server-side Cloudflare Turnstile Siteverify HTTP call; provider failure става грешка, не успешна CAPTCHA. |
+| `apps/api/src/services/*.test.ts` | Unit тестове за FWI, ONNX/model score и fallback, Open-Meteo retry поведението и Turnstile success/failure/provider error. |
+| [apps/api/Dockerfile](./apps/api/Dockerfile) | API image definition за отделно build изпълнение; приема `apps/api/` като build context, защитен от [apps/api/.dockerignore](./apps/api/.dockerignore). |
+| [apps/api/Dockerfile.compose](./apps/api/Dockerfile.compose) | Compose API image; context-ът е коренът, копира API dependency manifests и ONNX assets, после `COPY apps/api/ .`, компилира TypeScript и пуска `dist/index.js`. Root `.dockerignore` не допуска `.env`, `node_modules` или стар `dist` в image. |
+| [apps/api/package.json](./apps/api/package.json) | API scripts/dependencies и SPDX package license `AGPL-3.0-only`: build, test, dev, Fastify, PostgreSQL, JWT, Zod, bcrypt, ONNX Runtime. |
+| `apps/api/package-lock.json` | Точни dependency версии за reproducible `npm ci`. |
+| [apps/api/tsconfig.json](./apps/api/tsconfig.json) | API TypeScript compiler options. |
+| [apps/api/vitest.config.ts](./apps/api/vitest.config.ts) | Vitest test runner configuration. |
+| `apps/api/.env` | Локална API конфигурация, ако се използва; не включвай стойности в този guide или production image. |
 
 ### Web файлове
 
 | Файл | Какво прави |
 |---|---|
-| [web/src/main.tsx](./web/src/main.tsx) | Copyright/SPDX заглавка, React root, React Query client, BrowserRouter и global CSS. |
-| [web/src/App.tsx](./web/src/App.tsx) | Избира public/admin UI според hostname, routes и ролеви guards; общото подножие включва връзка към AGPL изходния код, включително на екрана за вход. |
-| [web/src/hooks/useAuth.tsx](./web/src/hooks/useAuth.tsx) | Auth provider — сесията се носи от httpOnly бисквитки; role/email се пазят в sessionStorage само за UI. 10-минутен refresh timer, `/auth/me` валидация при зареждане, login/logout с `POST /auth/logout`. |
-| [web/src/hooks/authContext.ts](./web/src/hooks/authContext.ts) | Споделен auth context и `useAuth` hook без съвместно експортиране с компонента. |
-| [web/src/hooks/ThemeProvider.tsx](./web/src/hooks/ThemeProvider.tsx) | Избира тема според запазената настройка или системната предпочитана тема, записва избора и задава `data-theme` за стиловете. |
-| [web/src/components/ThemeToggle.tsx](./web/src/components/ThemeToggle.tsx) | Достъпен светъл/тъмен превключвател в навигацията и екрана за вход. |
-| [web/src/utils/hosts.ts](./web/src/utils/hosts.ts) | Разпознава admin hostname и строи URL към админ входа. |
-| [web/src/components/Navbar.tsx](./web/src/components/Navbar.tsx) | Различна навигация за публичен hostname и екипен hostname. |
-| [web/src/components/Icon.tsx](./web/src/components/Icon.tsx) | React SVG icon component. |
-| [web/src/components/iconPaths.ts](./web/src/components/iconPaths.ts) | Типизиран набор от SVG path данни и имена на икони. |
-| [web/src/components/iconDom.ts](./web/src/components/iconDom.ts) | Създава SVG DOM елементи за MapLibre markers. |
-| [web/src/lib/maplibre.ts](./web/src/lib/maplibre.ts) | Единна конфигурация на MapLibre: импортира пакетния module worker като Vite asset с хеширано име, задава URL чрез `setWorkerUrl()` и избира Carto basemap според темата. |
-| [web/src/lib/labels.ts](./web/src/lib/labels.ts) | Централен речник за превод на API кодове към потребителски текст: статуси на сигнали (pending → Чакащ), статуси на дронове, действия от audit log и роли. |
-| [web/src/components/Turnstile.tsx](./web/src/components/Turnstile.tsx) | Включва Cloudflare challenge widget и съобщава challenge token към формата. |
-| [web/src/pages/MapPage.tsx](./web/src/pages/MapPage.tsx) | Публична карта с CARTO basemap според избраната тема, риск-клетки, относителен риск, live polling, FIRMS/replay и simulation controls. При излизане от повторение FIRMS източникът първо се изчиства, а изчакващи callbacks от стария режим се откачат/игнорират; живият слой после се попълва само с последните засичания. Включва празно състояние, час на последната прогноза и връзка към изходния код в разгънатата мобилна легенда. |
-| [web/src/pages/AlertsPage.tsx](./web/src/pages/AlertsPage.tsx) | Безвходна форма и Turnstile; за dispatcher/admin показва и управлява сигнали. |
-| [web/src/pages/LoginPage.tsx](./web/src/pages/LoginPage.tsx) | Екипен email/password login; граждански login не е част от UX. |
-| [web/src/pages/OperationsPage.tsx](./web/src/pages/OperationsPage.tsx) | Оперативна карта за кули, сигнали, мисии и дронове; редовно опреснява данните. |
-| [web/src/pages/AdminPage.tsx](./web/src/pages/AdminPage.tsx) | Админ табове: users, audit, stats, sensor tools. |
-| [web/src/index.css](./web/src/index.css) | Глобална тема, карта, legend, controls, login, alerts, operation styles и адаптивно показване на връзката към изходния код. |
-| `web/src/assets/*` | Статични изображения, използвани от приложението. Неизползваните Vite template assets са премахнати. |
-| [web/index.html](./web/index.html) | HTML shell за Vite build. |
-| [web/vite.config.ts](./web/vite.config.ts) | React plugin, отделен MapLibre chunk и dev proxy `/api` към localhost API; разрешава локалния `admin.localhost` host. Worker-ът вече се обработва от Vite чрез `?url` в `web/src/lib/maplibre.ts`, а не чрез ръчно копиране от plugin. |
-| [web/nginx.conf](./web/nginx.conf) | Production static SPA fallback, `/api` reverse proxy към API, proxy IP headers, CSP/security headers и JavaScript MIME type за `.js`/`.mjs` assets. |
-| [web/Dockerfile](./web/Dockerfile) | Multi-stage Vite build и Nginx static runtime; Turnstile public site key се подава build arg. |
-| [web/package.json](./web/package.json) | React/Vite dependencies, `AGPL-3.0-only` package license и `build`, `lint`, `dev`, `preview` scripts. |
-| `web/package-lock.json` | Точни Web dependency versions. |
-| [web/tsconfig.json](./web/tsconfig.json), [web/tsconfig.app.json](./web/tsconfig.app.json), [web/tsconfig.node.json](./web/tsconfig.node.json) | TypeScript project references и compiler config за app/tooling. |
-| [web/.oxlintrc.json](./web/.oxlintrc.json) | Oxlint rule/plugin config. |
-| [web/.gitignore](./web/.gitignore) | Игнорира локални web-generated/dependency files. |
-| [web/public/favicon.svg](./web/public/favicon.svg), [web/public/icons.svg](./web/public/icons.svg) | Статични web икони/спрайт. |
+| [apps/web/src/main.tsx](./apps/web/src/main.tsx) | Copyright/SPDX заглавка, React root, React Query client, BrowserRouter и global CSS. |
+| [apps/web/src/App.tsx](./apps/web/src/App.tsx) | Избира public/admin UI според hostname, routes и ролеви guards; общото подножие включва връзка към AGPL изходния код, включително на екрана за вход. |
+| [apps/web/src/hooks/useAuth.tsx](./apps/web/src/hooks/useAuth.tsx) | Auth provider — сесията се носи от httpOnly бисквитки; role/email се пазят в sessionStorage само за UI. 10-минутен refresh timer, `/auth/me` валидация при зареждане, login/logout с `POST /auth/logout`. |
+| [apps/web/src/hooks/authContext.ts](./apps/web/src/hooks/authContext.ts) | Споделен auth context и `useAuth` hook без съвместно експортиране с компонента. |
+| [apps/web/src/hooks/ThemeProvider.tsx](./apps/web/src/hooks/ThemeProvider.tsx) | Избира тема според запазената настройка или системната предпочитана тема, записва избора и задава `data-theme` за стиловете. |
+| [apps/web/src/components/ThemeToggle.tsx](./apps/web/src/components/ThemeToggle.tsx) | Достъпен светъл/тъмен превключвател в навигацията и екрана за вход. |
+| [apps/web/src/utils/hosts.ts](./apps/web/src/utils/hosts.ts) | Разпознава admin hostname и строи URL към админ входа. |
+| [apps/web/src/components/Navbar.tsx](./apps/web/src/components/Navbar.tsx) | Различна навигация за публичен hostname и екипен hostname. |
+| [apps/web/src/components/Icon.tsx](./apps/web/src/components/Icon.tsx) | React SVG icon component. |
+| [apps/web/src/components/iconPaths.ts](./apps/web/src/components/iconPaths.ts) | Типизиран набор от SVG path данни и имена на икони. |
+| [apps/web/src/components/iconDom.ts](./apps/web/src/components/iconDom.ts) | Създава SVG DOM елементи за MapLibre markers. |
+| [apps/web/src/lib/maplibre.ts](./apps/web/src/lib/maplibre.ts) | Единна конфигурация на MapLibre: импортира пакетния module worker като Vite asset с хеширано име, задава URL чрез `setWorkerUrl()` и избира Carto basemap според темата. |
+| [apps/web/src/lib/labels.ts](./apps/web/src/lib/labels.ts) | Централен речник за превод на API кодове към потребителски текст: статуси на сигнали (pending → Чакащ), статуси на дронове, действия от audit log и роли. |
+| [apps/web/src/components/Turnstile.tsx](./apps/web/src/components/Turnstile.tsx) | Включва Cloudflare challenge widget и съобщава challenge token към формата. |
+| [apps/web/src/pages/MapPage.tsx](./apps/web/src/pages/MapPage.tsx) | Публична карта с CARTO basemap според избраната тема, риск-клетки, относителен риск, live polling, FIRMS/replay и simulation controls. При излизане от повторение FIRMS източникът първо се изчиства, а изчакващи callbacks от стария режим се откачат/игнорират; живият слой после се попълва само с последните засичания. Включва празно състояние, час на последната прогноза и връзка към изходния код в разгънатата мобилна легенда. |
+| [apps/web/src/pages/AlertsPage.tsx](./apps/web/src/pages/AlertsPage.tsx) | Безвходна форма и Turnstile; за dispatcher/admin показва и управлява сигнали. |
+| [apps/web/src/pages/LoginPage.tsx](./apps/web/src/pages/LoginPage.tsx) | Екипен email/password login; граждански login не е част от UX. |
+| [apps/web/src/pages/OperationsPage.tsx](./apps/web/src/pages/OperationsPage.tsx) | Оперативна карта за кули, сигнали, мисии и дронове; редовно опреснява данните. |
+| [apps/web/src/pages/AdminPage.tsx](./apps/web/src/pages/AdminPage.tsx) | Админ табове: users, audit, stats, sensor tools. |
+| [apps/web/src/index.css](./apps/web/src/index.css) | Глобална тема, карта, legend, controls, login, alerts, operation styles и адаптивно показване на връзката към изходния код. |
+| `apps/web/src/assets/*` | Статични изображения, използвани от приложението. Неизползваните Vite template assets са премахнати. |
+| [apps/web/index.html](./apps/web/index.html) | HTML shell за Vite build. |
+| [apps/web/vite.config.ts](./apps/web/vite.config.ts) | React plugin, отделен MapLibre chunk и dev proxy `/api` към localhost API; разрешава локалния `admin.localhost` host. Worker-ът вече се обработва от Vite чрез `?url` в `apps/web/src/lib/maplibre.ts`, а не чрез ръчно копиране от plugin. |
+| [apps/web/nginx.conf](./apps/web/nginx.conf) | Production static SPA fallback, `/api` reverse proxy към API, proxy IP headers, CSP/security headers и JavaScript MIME type за `.js`/`.mjs` assets. |
+| [apps/web/Dockerfile](./apps/web/Dockerfile) | Multi-stage Vite build и Nginx static runtime; Turnstile public site key се подава build arg. |
+| [apps/web/package.json](./apps/web/package.json) | React/Vite dependencies, `AGPL-3.0-only` package license и `build`, `lint`, `dev`, `preview` scripts. |
+| `apps/web/package-lock.json` | Точни Web dependency versions. |
+| [apps/web/tsconfig.json](./apps/web/tsconfig.json), [apps/web/tsconfig.app.json](./apps/web/tsconfig.app.json), [apps/web/tsconfig.node.json](./apps/web/tsconfig.node.json) | TypeScript project references и compiler config за app/tooling. |
+| [apps/web/.oxlintrc.json](./apps/web/.oxlintrc.json) | Oxlint rule/plugin config. |
+| [apps/web/.gitignore](./apps/web/.gitignore) | Игнорира локални web-generated/dependency files. |
+| [apps/web/public/favicon.svg](./apps/web/public/favicon.svg), [apps/web/public/icons.svg](./apps/web/public/icons.svg) | Статични web икони/спрайт. |
 
 ### ML и данни
 
@@ -405,7 +405,7 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 ## 11. Тестове и проверки, които са налични
 
 - API `npm test` (`vitest run`) — включва 401/403 за `/towers` и `/drones`, 400 за координати/описание/Turnstile, 409 за непотвърден пожар, login/сигнални лимити, sensor-key hashing, Open-Meteo/FIRMS отказ, FIRMS retry/dedup/невалидни редове/реален CSV layout, студен/влажен и горещ/сух `predictRisk()` и drone recovery.
-- [api/src/db/migrate.integration.test.ts](./api/src/db/migrate.integration.test.ts) изпълнява sensor-key миграцията два пъти върху изолирана PostgreSQL схема, когато е зададен `MIGRATION_TEST_DATABASE_URL`; иначе тестът се пропуска.
+- [apps/api/src/db/migrate.integration.test.ts](./apps/api/src/db/migrate.integration.test.ts) изпълнява sensor-key миграцията два пъти върху изолирана PostgreSQL схема, когато е зададен `MIGRATION_TEST_DATABASE_URL`; иначе тестът се пропуска.
 - `python -m unittest ml.test_train` — 12 теста за v2 API: клетъчна мрежа, PIP маска, клъстеризиране на събития, masked/positive приоритет и bootstrap CI.
 - API `npm run build` — TypeScript compile.
 - Web `npm run build` — `tsc -b` плюс Vite production bundle.
@@ -433,7 +433,7 @@ Build/test командите не потвърждават DNS, Cloudflare Tunn
 10. **Дрон таймерите са process-local.** При API restart активните симулационни мисии се зануляват в `idle` и дроновете се връщат в базата; реални мисии трябва да се управляват през устойчив job/worker.
 11. **Demo seed.** Кули/дронове са начални симулационни записи; интерфейсът маркира демо данните.
 12. **Миграции и тестове.** Идемпотентното migration ядро има PostgreSQL integration test, който създава изолирана схема и изпълнява миграциите два пъти (включително миграция 005 за smoke_density/temperature). CI подава `MIGRATION_TEST_DATABASE_URL` и тестът се изпълнява реално.
-13. **Docker build context.** Root `.dockerignore` и `web/.dockerignore` вече изключват тайни, зависимости, build output и големите runtime данни от контекстите.
+13. **Docker build context.** Root `.dockerignore` и `apps/web/.dockerignore` вече изключват тайни, зависимости, build output и големите runtime данни от контекстите.
 14. **Топология на Compose.** Caddy е с Docker IP `172.30.0.2`, единственият доверен прокси адрес. При публикуване провери конфликт на подмрежа и че Caddy предава адреса от `CF-Connecting-IP`; не настройвай доверие към всички прокси адреси.
 15. **Голям geodata файл.** CORINE GeoJSON е ~399 MB и се монтира read-only в API; сървърът пак трябва да има файла и достатъчно място.
 16. **Тайни и Docker контекст.** Не включвай `.env` файлове или ключове в Git/image-ите. Root ignore файловете изключват локални secrets от build контекстите; ако тайна е била публикувана или включена в image, ротирай я и провери историята на действителното Git хранилище.

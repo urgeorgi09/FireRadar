@@ -57,7 +57,7 @@ FireRadar събира на една карта метеорологични д�
 
 | Карта (на живо) | Повторение |
 |---|---|
-| ![Карта](web/public/screenshots/map-live.png) | ![Повторение](web/public/screenshots/map-replay-date.png) |
+| ![Карта](apps/web/public/screenshots/map-live.png) | ![Повторение](apps/web/public/screenshots/map-replay-date.png) |
 
 <!-- Добави: мобилна карта, подаване на сигнал, диспечерски панел, админ панел -->
 
@@ -115,8 +115,8 @@ flowchart LR
 
 | Модул | Роля |
 |---|---|
-| [`web/`](web) | React, TypeScript, Vite, MapLibre: публична карта, сигнали, оперативен и админ панел |
-| [`api/`](api) | Fastify и TypeScript: REST API, периодични задачи, FWI, ONNX inference |
+| [`apps/web/`](apps/web) | React, TypeScript, Vite, MapLibre: публична карта, сигнали, оперативен и админ панел |
+| [`apps/api/`](apps/api) | Fastify и TypeScript: REST API, периодични задачи, FWI, ONNX inference |
 | [`ml/`](ml) | Python и LightGBM: обучение, експорт в ONNX, метаданни на модела |
 | PostgreSQL / PostGIS | клетки, засичания, прогнози, сигнали, кули, дронове, потребители, журнал |
 | Caddy и Cloudflare Tunnel | вътрешно маршрутизиране и публичен HTTPS без отворени входящи портове |
@@ -139,8 +139,8 @@ flowchart LR
 
 ```text
 .
-├── api/                 Fastify API (src/db, jobs, routes, scripts, services)
-├── web/                 React приложение (src/components, hooks, lib, pages)
+├── apps/api/            Fastify API (src/db, jobs, routes, scripts, services)
+├── apps/web/            React приложение (src/components, hooks, lib, pages)
 ├── ml/                  обучение и ONNX модел
 ├── data/                входни данни (големите файлове не са в Git)
 ├── .github/workflows/   автоматична проверка (CI)
@@ -203,13 +203,13 @@ unset ADMIN_EMAIL ADMIN_PASSWORD DISPATCHER_EMAIL DISPATCHER_PASSWORD
 
 ```bash
 # API: 55 автоматични теста (Vitest)
-cd api && npm ci && npm test && npm run build
+cd apps/api && npm ci && npm test && npm run build
 
 # Уеб: статичен анализ и production build
 cd ../web && npm ci && npm run lint && npm run build
 
 # ML обработка (2 теста)
-cd .. && python -m unittest ml.test_train
+cd ../.. && python -m unittest ml.test_train
 ```
 
 Интеграционният тест за миграциите на базата се изпълнява при зададена `MIGRATION_TEST_DATABASE_URL` (в CI работи с временна PostGIS база). При всяка промяна GitHub Actions пуска тестовете, проверката на кода и сглобяването на контейнерите.

@@ -10,8 +10,8 @@ services:
       - "127.0.0.1:5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./api/src/db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql
-      - ./api/src/db/seed.sql:/docker-entrypoint-initdb.d/02_seed.sql
+      - ./apps/api/src/db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql
+      - ./apps/api/src/db/seed.sql:/docker-entrypoint-initdb.d/02_seed.sql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U fireradar -d fireradar"]
       interval: 5s
@@ -23,7 +23,7 @@ services:
   api:
     build:
       context: .
-      dockerfile: api/Dockerfile.compose
+      dockerfile: apps/api/Dockerfile.compose
     restart: unless-stopped
     ports:
       - "127.0.0.1:3001:3000"
@@ -47,7 +47,7 @@ services:
 
   web:
     build:
-      context: ./web
+      context: ./apps/web
       args:
         VITE_TURNSTILE_SITE_KEY: ${VITE_TURNSTILE_SITE_KEY:-}
     restart: unless-stopped

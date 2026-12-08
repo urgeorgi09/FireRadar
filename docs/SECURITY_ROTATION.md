@@ -9,14 +9,14 @@
 
 | # | Файл / комит | Вид | Статус |
 |---|---|---|---|
-| F-1 | `api/.env` ред 2 | `JWT_SECRET` — слаб dev default (`supersecretkey_change_in_prod`) | **Не е в git** (файлът е gitignored); рискът е само ако файлът е копиран в image |
-| F-2 | `api/.env` ред 3 | `FIRMS_KEY=your_firms_key_here` — placeholder, не реален ключ | Не е в git |
-| F-3 | `api/src/index.ts` ред 60 | Хардкодиран fallback `'dev-cookie-secret'` за cookie plugin при липсващ `JWT_SECRET` | ✅ Отстранен — fail-fast валидация при стартиране |
+| F-1 | `apps/api/.env` ред 2 | `JWT_SECRET` — слаб dev default (`supersecretkey_change_in_prod`) | **Не е в git** (файлът е gitignored); рискът е само ако файлът е копиран в image |
+| F-2 | `apps/api/.env` ред 3 | `FIRMS_KEY=your_firms_key_here` — placeholder, не реален ключ | Не е в git |
+| F-3 | `apps/api/src/index.ts` ред 60 | Хардкодиран fallback `'dev-cookie-secret'` за cookie plugin при липсващ `JWT_SECRET` | ✅ Отстранен — fail-fast валидация при стартиране |
 | F-4 | `.github/workflows/ci.yml` редове 106, 241, 271 | `testpass123` и `ci-test-secret-key-32chars-minimum` — CI-only тестови стойности | В git — **приемливо** (ephemeral CI контейнер, не production) |
 | F-5 | `FireRadar.pdf` / `Приложение_№1.pdf` (комити `56725ec`, `7fff3f2`, `00bc417`) | Пароли на `komisia-admin@fireradar-bg.org` и `komisia-dispatcher@fireradar-bg.org` в plaintext | **В git историята** — КРИТИЧНО |
 | F-6 | `.env` (root, не е в git) | `FIRMS_MAP_KEY` — реална стойност присъства локално | Не е в git; ротирай при съмнение за изтичане |
 | F-7 | `.gitignore` | `.env` и `**/.env` са изключени | ✅ Коректно |
-| F-8 | `.dockerignore` (root и `api/`) | `.env` и `.env.*` са изключени | ✅ Коректно |
+| F-8 | `.dockerignore` (root и `apps/api/`) | `.env` и `.env.*` са изключени | ✅ Коректно |
 | F-9 | `data/` | Не е в `.gitignore` като директория, само конкретни разширения | ⚠️ `data/*.json` е изключен, но `data/` като цяло не е — проверявай при нови файлове |
 
 ---
@@ -38,7 +38,7 @@ docker compose up -d --no-deps api
 
 **Ефект:** всички активни сесии се инвалидират незабавно. Потребителите трябва да влязат отново. Refresh токените (7 дни) също стават невалидни.
 
-**Fail-fast при стартиране:** `api/src/index.ts` проверява `JWT_SECRET` преди регистрацията на плъгините. Ако е незададен или е по-кратък от 32 символа, сървърът излиза незабавно с ясно съобщение. Хардкодираният fallback `'dev-cookie-secret'` е премахнат.
+**Fail-fast при стартиране:** `apps/api/src/index.ts` проверява `JWT_SECRET` преди регистрацията на плъгините. Ако е незададен или е по-кратък от 32 символа, сървърът излиза незабавно с ясно съобщение. Хардкодираният fallback `'dev-cookie-secret'` е премахнат.
 
 ---
 

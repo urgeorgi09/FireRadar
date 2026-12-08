@@ -2,7 +2,7 @@
  * Provision скрипт за екипни акаунти.
  * Употреба:
  *   docker compose exec -e ADMIN_EMAIL -e ADMIN_PASSWORD \
- *     -e DISPATCHER_EMAIL -e DISPATCHER_PASSWORD api npm run provision:users
+ *     -e DISPATCHER_EMAIL -e DISPATCHER_PASSWORD apps/api npm run provision:users
  *
  * Скриптът:
  * - Създава или обновява admin акаунта
