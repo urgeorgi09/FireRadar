@@ -20,14 +20,14 @@ const ORIGIN = 'https://fireradar.example'
 describe('realtime websocket routes', () => {
   let app: ReturnType<typeof Fastify>
 
-  async function createApp() {
+  async function createApp(options: { trustProxy?: string[] } = {}) {
     query.mockImplementation(async () => [{
       id: 8,
       email: 'user@example.test',
       role: activeRole.value,
       active: active.value,
     }])
-    app = Fastify()
+    app = Fastify({ trustProxy: options.trustProxy })
     await app.register(rateLimit, { global: false })
     await app.register(cookie, { secret: 'test-cookie-secret' })
     await app.register(jwt, { secret: 'test-jwt-secret' })
@@ -95,6 +95,43 @@ describe('realtime websocket routes', () => {
     await expect(app.injectWS('/ws/public', {
       headers: { origin: 'https://attacker.example' },
     })).rejects.toBeDefined()
+  })
+
+  it.each([
+    ['missing', undefined],
+    ['unapproved', 'https://attacker.example'],
+  ] as const)('rejects cookie-authenticated operations connections with a %s Origin', async (_label, origin) => {
+    await createApp()
+    const token = app.jwt.sign({ id: 8, role: 'dispatcher' }, { expiresIn: '15m' })
+    const headers: Record<string, string> = { cookie: `access_token=${token}` }
+    if (origin) headers.origin = origin
+
+    await expect(app.injectWS('/ws/ops', { headers })).rejects.toBeDefined()
+    expect(query).not.toHaveBeenCalled()
+  })
+
+  it('uses the forwarded client IP when the connecting proxy is trusted', async () => {
+    await createApp({ trustProxy: ['127.0.0.1'] })
+    const sockets = await Promise.all(
+      Array.from({ length: 5 }, () => app.injectWS('/ws/public', {
+        socket: { remoteAddress: '127.0.0.1' },
+        headers: { origin: ORIGIN, 'x-forwarded-for': '198.51.100.10' },
+      })),
+    )
+    const additionalClient = await app.injectWS('/ws/public', {
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: { origin: ORIGIN, 'x-forwarded-for': '198.51.100.11' },
+    })
+    await new Promise(resolve => setTimeout(resolve, 25))
+
+    expect(additionalClient.readyState).toBe(additionalClient.OPEN)
+    const closed = Promise.all([...sockets, additionalClient].map(socket =>
+      new Promise<void>(resolve => {
+        socket.once('close', () => resolve())
+        socket.close()
+      }),
+    ))
+    await closed
   })
 
   it('sends public events but never operations events to the public channel', async () => {

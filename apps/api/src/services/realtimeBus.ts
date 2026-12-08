@@ -44,7 +44,13 @@ export class InProcessRealtimeBus implements RealtimePubSub {
     channel: Channel,
     listener: (event: RealtimeEventsByChannel[Channel]) => void,
   ): () => void {
-    const handler = (event: RealtimeEventsByChannel[Channel]) => listener(event)
+    const handler = (event: RealtimeEventsByChannel[Channel]) => {
+      try {
+        listener(event)
+      } catch (error) {
+        console.error(`Realtime ${channel} listener failed`, error)
+      }
+    }
     this.emitter.on(channel, handler)
     return () => this.emitter.off(channel, handler)
   }

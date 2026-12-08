@@ -8,8 +8,6 @@ import helmet from '@fastify/helmet'
 import rateLimit from '@fastify/rate-limit'
 import cookie from '@fastify/cookie'
 import websocket from '@fastify/websocket'
-import swagger from '@fastify/swagger'
-import swaggerUi from '@fastify/swagger-ui'
 import 'dotenv/config'
 
 import authRoutes    from './routes/auth.js'
@@ -28,6 +26,7 @@ import { runMigrations } from './db/migrate.js'
 import { recoverDrones } from './jobs/recoverDrones.js'
 import { importRecentFires } from './jobs/importRecentFires.js'
 import { getAllowedOrigins } from './config.js'
+import { registerSwagger } from './plugins/swagger.js'
 
 const jwtSecret = process.env.JWT_SECRET
 if (!jwtSecret || jwtSecret.length < 32) {
@@ -92,19 +91,7 @@ await app.register(jwt, {
 await app.register(websocket, { options: { maxPayload: 4 * 1024 } })
 await app.register(realtimeRoutes, { allowedOrigins })
 
-await app.register(swagger, {
-  openapi: {
-    info: { title: 'FireRadar API', version: '1.0.0',
-            description: 'API за система за ранно предупреждение при горски пожари. Процентният резултат от модела е относителен риск, а не калибрирана вероятност за пожар.' },
-    components: {
-      securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer' } }
-    }
-  }
-})
-await app.register(swaggerUi, {
-  routePrefix: '/docs',
-  transformStaticCSP: header => header.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'"),
-})
+await registerSwagger(app)
 
 await app.register(authRoutes,   { prefix: '/auth' })
 await app.register(riskRoutes,   { prefix: '/risk' })
