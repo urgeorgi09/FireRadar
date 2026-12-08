@@ -26,6 +26,15 @@ import { runMigrations } from './db/migrate.js'
 import { recoverDrones } from './jobs/recoverDrones.js'
 import { importRecentFires } from './jobs/importRecentFires.js'
 
+const jwtSecret = process.env.JWT_SECRET
+if (!jwtSecret || jwtSecret.length < 32) {
+  console.error(
+    'FATAL: JWT_SECRET е незададен или е по-кратък от 32 символа. ' +
+    'Задай силна тайна в .env и рестартирай сървъра.'
+  )
+  process.exit(1)
+}
+
 const trustedProxies = process.env.TRUST_PROXY?.split(',').map(value => value.trim()).filter(Boolean) ?? []
 const app = Fastify({
   logger: {
@@ -57,7 +66,7 @@ await app.register(rateLimit, { max: 200, timeWindow: '1 minute' })
 
 // Бисквитки — необходими за httpOnly JWT auth
 await app.register(cookie, {
-  secret: process.env.JWT_SECRET ?? 'dev-cookie-secret',
+  secret: jwtSecret,
   parseOptions: {},
 })
 
@@ -81,7 +90,7 @@ await app.register(cors, {
 
 // Краткосрочен access token; активният статус се проверява при всяка екипна заявка.
 await app.register(jwt, {
-  secret: process.env.JWT_SECRET!,
+  secret: jwtSecret,
   sign: { expiresIn: '15m' },
 })
 

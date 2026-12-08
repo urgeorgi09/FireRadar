@@ -22,12 +22,17 @@
     "precip_lag3"
   ],
   "risk_thresholds": {
-    "moderate": 0.2151692390631995,
-    "high": 0.2221561465795884,
-    "extreme": 0.22889664555275177
+    "moderate": 0.14838048935866474,
+    "high": 0.24602598292389816,
+    "extreme": 0.3473144930240087
   },
   "risk_semantics": "relative",
   "training_resolution": "0.1-degree map cells",
   "cell_count": 1358,
-  "test_fire_prevalence": 0.0036154904753856925
+  "test_fire_prevalence": 0.00023542810689643377,
+  "bootstrap_ci_auc": {
+    "lo": 0.632,
+    "hi": 0.723
+  },
+  "data_version": "firms_bulgaria_2018_2025.csv:be1745a7, firms_forest_mask.npy:8228009e"
 }

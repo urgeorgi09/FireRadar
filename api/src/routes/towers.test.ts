@@ -84,6 +84,8 @@ describe('tower operational routes', () => {
       callback(async strings => {
         const statement = strings.join('')
         statements.push(statement)
+        if (statement.includes('SELECT') && statement.includes('FROM tower_alerts'))
+          return [{ id: 9, status: 'pending' }]
         if (statement.includes('UPDATE tower_alerts'))
           return [{ id: 9, status: 'confirmed' }]
         return []

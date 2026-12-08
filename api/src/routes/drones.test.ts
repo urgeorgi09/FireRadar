@@ -55,6 +55,8 @@ describe('drone dispatch routes', () => {
       callback(async strings => {
         const statement = strings.join('')
         statements.push(statement)
+        if (statement.includes('SELECT') && statement.includes('FROM drones'))
+          return [{ id: 7, status: 'en_route' }]
         if (statement.includes('UPDATE drones'))
           return [{ id: 7, name: 'Drone 7', status: 'idle', current_lat: 42, current_lon: 23 }]
         return []

@@ -33,7 +33,7 @@ FireRadar е уеб приложение за наблюдение и демон
 | FWI предистория | **60 дни** | За „затопляне" на FFMC/DMC/DC кодовете |
 | Прогнози напред | **3 дни** | Записват се при всяко обновяване |
 | FIRMS период | **2018–2025** | CSV; NRT за последните 2 дни при наличен ключ |
-| Засичания в CSV | **65 929** | VIIRS high/nominal confidence |
+| Засичания в CSV | **46 578** | VIIRS NOAA-20 (satellite=N, version=2) — един продукт |
 | CORINE клетки | ~399 MB GeoJSON | Четири vegetation типа (гора, храсти, земеделие, друго) |
 
 ### ML модел
@@ -62,7 +62,7 @@ FireRadar е уеб приложение за наблюдение и демон
 |---|---|---|
 | API unit + route тестове | **66** | FWI, ONNX, auth/cookies/CSRF, FIRMS, Open-Meteo, сигнали, кули, дронове, сензори, audit log |
 | DB integration тест | **1** (пропуснат без DB) | Идемпотентност на миграциите върху изолирана PostgreSQL схема |
-| Python ML unit тестове | **2** | Клетъчна мрежа и клетка-дни |
+| Python ML unit тестове | **12** | Клетъчна мрежа, PIP маска, клъстеризиране, masked/positive приоритет, bootstrap CI |
 
 ### Сигурност
 
@@ -406,7 +406,7 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 
 - API `npm test` (`vitest run`) — включва 401/403 за `/towers` и `/drones`, 400 за координати/описание/Turnstile, 409 за непотвърден пожар, login/сигнални лимити, sensor-key hashing, Open-Meteo/FIRMS отказ, FIRMS retry/dedup/невалидни редове/реален CSV layout, студен/влажен и горещ/сух `predictRisk()` и drone recovery.
 - [api/src/db/migrate.integration.test.ts](./api/src/db/migrate.integration.test.ts) изпълнява sensor-key миграцията два пъти върху изолирана PostgreSQL схема, когато е зададен `MIGRATION_TEST_DATABASE_URL`; иначе тестът се пропуска.
-- `python -m unittest ml.test_train` — тестове за генериране на клетките и клетка-дни.
+- `python -m unittest ml.test_train` — 12 теста за v2 API: клетъчна мрежа, PIP маска, клъстеризиране на събития, masked/positive приоритет и bootstrap CI.
 - API `npm run build` — TypeScript compile.
 - Web `npm run build` — `tsc -b` плюс Vite production bundle.
 - Web `npm run lint` — Oxlint без предупреждения.

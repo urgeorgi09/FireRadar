@@ -11,11 +11,11 @@ venv/
 *.egg-info/
 
 # Данни (свалят се локално, не се commit-ват)
-data/*.csv
-data/*.tif
-data/*.geojson
-data/*.json
-data/*.tar.gz
+# Изключваме всичко в data/ по подразбиране;
+# само изрично tracked файлове са разрешени.
+data/*
+!data/bulgaria_boundary.geojson
+!data/clc_per_point.json
 
 # Среда и тайни
 .env
