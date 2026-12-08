@@ -1,3 +1,8 @@
 packages:
-  - "api"
-  - "web"
+  - "apps/*"
+  - "packages/*"
+
+onlyBuiltDependencies:
+  - bcrypt
+  - esbuild
+  - onnxruntime-node

@@ -202,14 +202,16 @@ unset ADMIN_EMAIL ADMIN_PASSWORD DISPATCHER_EMAIL DISPATCHER_PASSWORD
 ## Тестове
 
 ```bash
-# API: 55 автоматични теста (Vitest)
-cd apps/api && npm ci && npm test && npm run build
+# API: Vitest + TypeScript build
+pnpm --filter @fireradar/api test
+pnpm --filter @fireradar/api build
 
 # Уеб: статичен анализ и production build
-cd ../web && npm ci && npm run lint && npm run build
+pnpm --filter @fireradar/web lint
+pnpm --filter @fireradar/web build
 
 # ML обработка (2 теста)
-cd ../.. && python -m unittest ml.test_train
+python -m unittest ml.test_train
 ```
 
 Интеграционният тест за миграциите на базата се изпълнява при зададена `MIGRATION_TEST_DATABASE_URL` (в CI работи с временна PostGIS база). При всяка промяна GitHub Actions пуска тестовете, проверката на кода и сглобяването на контейнерите.
