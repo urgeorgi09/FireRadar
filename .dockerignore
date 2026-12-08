@@ -9,4 +9,8 @@
 **/__pycache__
 **/*.pyc
 data/
+mobile/
+firmware/
+services/
+ml/
 tmp_replay.json

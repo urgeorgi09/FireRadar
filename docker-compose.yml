@@ -7,7 +7,7 @@ services:
       POSTGRES_USER: fireradar
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a strong POSTGRES_PASSWORD in the root .env file}
     ports:
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:${FIRERADAR_DB_HOST_PORT:-15434}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./apps/api/src/db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql
@@ -26,12 +26,12 @@ services:
       dockerfile: apps/api/Dockerfile.compose
     restart: unless-stopped
     ports:
-      - "127.0.0.1:3001:3000"
+      - "127.0.0.1:${FIRERADAR_API_HOST_PORT:-13002}:3000"
     environment:
       DATABASE_URL: postgres://fireradar:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env file}@db:5432/fireradar
       JWT_SECRET: ${JWT_SECRET:?Set a strong JWT_SECRET in the root .env file}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://fireradar-bg.org,https://www.fireradar-bg.org,https://admin.fireradar-bg.org}
-      TRUST_PROXY: ${TRUST_PROXY:-172.30.0.2}
+      TRUST_PROXY: ${TRUST_PROXY:-172.30.0.2,172.30.0.3}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
       FIRMS_MAP_KEY: ${FIRMS_MAP_KEY:-}
       PORT: 3000
@@ -41,27 +41,31 @@ services:
     networks:
       - internal
       - edge
+      - mqtt_internal
     volumes:
       - ./data:/app/data:ro
       - ./ml:/app/ml:ro
 
   web:
     build:
-      context: ./apps/web
+      context: .
+      dockerfile: apps/web/Dockerfile
       args:
         VITE_TURNSTILE_SITE_KEY: ${VITE_TURNSTILE_SITE_KEY:-}
     restart: unless-stopped
     ports:
-      - "127.0.0.1:5173:80"
+      - "127.0.0.1:${FIRERADAR_WEB_HOST_PORT:-15174}:80"
     depends_on:
       - api
     networks:
-      - internal
-      - edge
+      edge:
+        ipv4_address: ${FIRERADAR_WEB_IP:-172.30.0.3}
 
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:${FIRERADAR_CADDY_HOST_PORT:-18081}:80"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -71,28 +75,82 @@ services:
       - web
     networks:
       edge:
-        ipv4_address: 172.30.0.2
+        ipv4_address: ${FIRERADAR_CADDY_IP:-172.30.0.2}
 
   cloudflared:
     image: cloudflare/cloudflared:latest
+    profiles:
+      - tunnel
     restart: unless-stopped
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
-      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?Set TUNNEL_TOKEN in the root .env file}
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
     depends_on:
       - caddy
     networks:
       - edge
 
+  mqtt:
+    image: eclipse-mosquitto:2.0
+    restart: unless-stopped
+    environment:
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ -z "$$MQTT_USERNAME" ] || [ -z "$$MQTT_PASSWORD" ]; then
+          echo "Set MQTT_USERNAME and MQTT_PASSWORD before starting the local broker." >&2
+          exit 1
+        fi
+        mosquitto_passwd -b -c /mosquitto/data/passwd "$$MQTT_USERNAME" "$$MQTT_PASSWORD"
+        chown mosquitto:mosquitto /mosquitto/data/passwd
+        exec mosquitto -c /mosquitto/config/mosquitto.conf
+    volumes:
+      - ./services/mqtt/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "mosquitto_sub -h 127.0.0.1 -t '$$SYS/broker/uptime' -C 1 -W 5 -u \"$$MQTT_USERNAME\" -P \"$$MQTT_PASSWORD\" >/dev/null 2>&1"
+        ]
+      interval: 15s
+      timeout: 8s
+      retries: 5
+      start_period: 10s
+    networks:
+      - mqtt_internal
+
+  hardware-bridge:
+    build:
+      context: .
+      dockerfile: services/hardware-bridge/Dockerfile
+    restart: unless-stopped
+    environment:
+      MQTT_HOST: mqtt
+      MQTT_PORT: 1883
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+    depends_on:
+      mqtt:
+        condition: service_healthy
+    networks:
+      - mqtt_internal
+
 volumes:
   pgdata:
   caddy_data:
   caddy_config:
+  mosquitto_data:
 
 networks:
   internal:
+  mqtt_internal:
+    internal: true
   edge:
     ipam:
       config:
-        - subnet: 172.30.0.0/24
-          ip_range: 172.30.0.128/25
+        - subnet: ${FIRERADAR_EDGE_SUBNET:-172.30.0.0/24}
+          ip_range: ${FIRERADAR_EDGE_IP_RANGE:-172.30.0.128/25}

@@ -6,91 +6,14 @@ on:
   pull_request:
 
 jobs:
-  # ── Unit тестове (FWI + services, без DB) ─────────────────────────────────
-  unit-tests:
+  workspace-checks:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: apps/api/package-lock.json
-
-      - name: Cache API node_modules
-        uses: actions/cache@v4
-        with:
-          path: apps/api/node_modules
-          key: ${{ runner.os }}-api-node-modules-${{ hashFiles('apps/api/package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-api-node-modules-
-
-      - name: Install API deps
-        working-directory: apps/api
-        env:
-          NODE_OPTIONS: --dns-result-order=ipv4first
-        run: |
-          for i in 1 2 3; do
-            npm ci && break
-            echo "npm ci неуспешен (опит $i/3), изчакваме 10s..."
-            sleep 10
-          done
-
-      - name: Run unit tests (FWI + services)
-        run: npx vitest run --exclude "**/*.integration.test.ts"
-        working-directory: apps/api
-
-      - name: Build API (TypeScript check)
-        run: npm run build
-        working-directory: apps/api
-
-  # ── Web lint + build ──────────────────────────────────────────────────────
-  web-build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: apps/web/package-lock.json
-
-      - name: Install web deps
-        run: npm ci
-        working-directory: apps/web
-
-      - name: Lint web
-        run: npm run lint
-        working-directory: apps/web
-
-      - name: Build web
-        run: npm run build
-        working-directory: apps/web
-
-  # ── Docker image builds ───────────────────────────────────────────────────
-  docker-builds:
-    runs-on: ubuntu-latest
-    needs: [unit-tests, web-build]
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Build API image
-        run: docker build -f apps/api/Dockerfile.compose -t fireradar-api:ci .
-
-      - name: Build web image
-        run: docker build -t fireradar-web:ci ./web
-
-  # ── Integration тест с PostGIS ────────────────────────────────────────────
-  integration-test:
-    runs-on: ubuntu-latest
-    needs: [unit-tests]
     services:
       postgres:
         image: postgis/postgis:16-3.4
         env:
-          POSTGRES_DB:       fireradar
-          POSTGRES_USER:     fireradar
-          # тестови стойности, само за CI
+          POSTGRES_DB: fireradar
+          POSTGRES_USER: fireradar
           POSTGRES_PASSWORD: testpass123
         ports:
           - 5432:5432
@@ -99,88 +22,89 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
-
     env:
-      DATABASE_URL:                   postgres://fireradar:testpass123@localhost:5432/fireradar
-      MIGRATION_TEST_DATABASE_URL:    postgres://fireradar:testpass123@localhost:5432/fireradar
-      JWT_SECRET:                     ci-test-secret-key-32chars-minimum
-      # Без ALLOWED_ORIGINS кодът пада на development origins — не wildcard, безопасно
-      ALLOWED_ORIGINS:                http://localhost:5173
-      PORT:                           "3000"
-
+      DATABASE_URL: postgres://fireradar:testpass123@localhost:5432/fireradar
+      MIGRATION_TEST_DATABASE_URL: postgres://fireradar:testpass123@localhost:5432/fireradar
+      JWT_SECRET: ci-test-secret-key-32chars-minimum
+      ALLOWED_ORIGINS: http://localhost:5173
+      PORT: "3000"
     steps:
       - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.13.1
+          run_install: false
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: apps/api/package-lock.json
+          cache: pnpm
 
-      - name: Cache API node_modules
-        uses: actions/cache@v4
-        with:
-          path: apps/api/node_modules
-          key: ${{ runner.os }}-api-node-modules-${{ hashFiles('apps/api/package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-api-node-modules-
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
 
-      - name: Install API deps
-        working-directory: apps/api
-        env:
-          NODE_OPTIONS: --dns-result-order=ipv4first
+      - name: Initialize PostGIS schema
         run: |
-          for i in 1 2 3; do
-            npm ci && break
-            echo "npm ci неуспешен (опит $i/3), изчакваме 10s..."
-            sleep 10
-          done
-
-      - name: Wait for PostGIS
-        run: |
-          for i in {1..20}; do
-            pg_isready -h localhost -U fireradar -d fireradar && break
-            sleep 2
-          done
-
-      - name: Build API
-        run: npm run build
-        working-directory: apps/api
-
-      - name: Apply schema
-        run: |
-          # pgcrypto е нужен за migration 001 (SHA-256 хеширане на API ключовете)
           PGPASSWORD=testpass123 psql \
             -h localhost -U fireradar -d fireradar \
             -c "CREATE EXTENSION IF NOT EXISTS pgcrypto;" \
-            -f src/db/schema.sql
-        working-directory: apps/api
+            -f apps/api/src/db/schema.sql
 
-      # (1) Integration тест с MIGRATION_TEST_DATABASE_URL зададен — тестът НЕ се пропуска.
-      # npx vitest работи на Linux; vitest.config.ts включва всички *.test.ts.
-      - name: Run all tests (unit + migration integration)
-        run: npx vitest run --config vitest.config.ts
-        working-directory: apps/api
+      - name: Test shared package
+        run: pnpm --filter @fireradar/shared test
 
-      # (2) Реален health тест: стартираме компилирания API, изчакваме порта, curl --fail.
-      # API-то зарежда ONNX модела само ако файлът съществува; без него пада на FWI fallback.
-      - name: Start API and test /health
+      - name: Test API (unit and migration integration)
+        run: pnpm --filter @fireradar/api test
+
+      - name: Lint web
+        run: pnpm --filter @fireradar/web lint
+
+      - name: Build workspace
+        run: pnpm -r build
+
+      - name: Start API and test health endpoint
         run: |
-          node dist/index.js > /tmp/api.log 2>&1 &
+          node apps/api/dist/index.js > /tmp/api.log 2>&1 &
           api_pid=$!
           trap 'kill "$api_pid" 2>/dev/null || true; wait "$api_pid" 2>/dev/null || true' EXIT
 
-          echo "Изчакваме API на порт 3000..."
           for i in $(seq 1 30); do
             if curl --fail --silent http://localhost:3000/health > /dev/null 2>&1; then
-              echo "✓ API отговаря"
               curl --fail http://localhost:3000/health
               exit 0
             fi
-            echo "  Опит $i/30 — изчакваме 2 сек..."
             sleep 2
           done
 
-          echo "✗ API не отговори в рамките на 60 сек"
           cat /tmp/api.log
           exit 1
-        working-directory: apps/api
+
+  mobile-check:
+    runs-on: ubuntu-latest
+    steps:
+      # There is no mobile app in the workspace yet; keep this job as a visible no-op.
+      - name: Mobile checks pending
+        run: echo "No mobile application exists yet; no-op until it is added."
+
+  bridge-tests:
+    runs-on: ubuntu-latest
+    steps:
+      # The hardware bridge is only a Docker placeholder and has no source or tests yet.
+      - name: Bridge tests pending
+        run: echo "No hardware-bridge tests exist yet; no-op until implementation is added."
+
+  docker-builds:
+    runs-on: ubuntu-latest
+    needs: [workspace-checks, mobile-check, bridge-tests]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build API image
+        run: docker build -f apps/api/Dockerfile.compose -t fireradar-api:ci .
+
+      - name: Build web image
+        run: docker build -f apps/web/Dockerfile -t fireradar-web:ci .
+
+      - name: Build hardware bridge placeholder
+        run: docker build -f services/hardware-bridge/Dockerfile -t fireradar-hardware-bridge:ci .

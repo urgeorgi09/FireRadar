@@ -105,8 +105,8 @@ flowchart LR
     V[Гражданин или екип] --> CF[Cloudflare HTTPS]
     CF -->|тунел| CD[cloudflared]
     CD --> P[Caddy]
-    P --> W[React уеб приложение]
-    P --> A[Fastify API]
+    P --> W[nginx и React уеб приложение]
+    W --> A[Fastify API]
     A --> DB[(PostgreSQL / PostGIS)]
     A --> S[NASA FIRMS и Open-Meteo]
     ML[Python: обучение] --> M[ONNX модел]
@@ -141,10 +141,12 @@ flowchart LR
 .
 ├── apps/api/            Fastify API (src/db, jobs, routes, scripts, services)
 ├── apps/web/            React приложение (src/components, hooks, lib, pages)
+├── packages/shared/     общи типове, схеми, FWI и етикети
+├── services/            MQTT конфигурация и hardware-bridge контейнер
 ├── ml/                  обучение и ONNX модел
 ├── data/                входни данни (големите файлове не са в Git)
 ├── .github/workflows/   автоматична проверка (CI)
-├── docker-compose.yml   db, api, web, caddy, cloudflared
+├── docker-compose.yml   db, api, web, caddy, mqtt, hardware-bridge, cloudflared
 ├── Caddyfile            вътрешно маршрутизиране
 ├── download_geodata.py  сваляне на граница и CORINE
 ├── download_firms_full.py  сваляне на историческите засичания
@@ -169,21 +171,26 @@ python3 download_firms_full.py --firms-key "<ВАШИЯТ_КЛЮЧ>"
 ```env
 JWT_SECRET=<дълга-случайна-тайна>
 POSTGRES_PASSWORD=<силна-парола>
-ALLOWED_ORIGINS=http://localhost:5173,http://admin.localhost:5173
-TUNNEL_TOKEN=local
+ALLOWED_ORIGINS=http://localhost:15174,http://admin.localhost:15174
+MQTT_USERNAME=<mqtt-потребител>
+MQTT_PASSWORD=<силна-случайна-парола>
 ```
 
-`TUNNEL_TOKEN` е задължителна променлива във файла, но не се ползва локално.
+Cloudflare Tunnel не се стартира локално; `TUNNEL_TOKEN` е нужен само при изрично включване на профила `tunnel`.
+MQTT брокерът не публикува порт към хоста, забранява anonymous-достъп и изисква тези MQTT креденшъли.
 
 **3. Старт:**
 
 ```bash
-docker compose up --build db api web
+docker compose -p fireradar-dev up --build -d
 ```
 
-- Карта и сигнали: <http://localhost:5173>
-- Екипен вход: <http://admin.localhost:5173>
-- API и Swagger: <http://localhost:3001/docs>
+- Карта и сигнали: <http://localhost:15174>
+- API и Swagger: <http://localhost:13002/docs>
+- Пълен Caddy → nginx → API маршрут: <http://localhost:18081/api/health>
+
+Compose volumes са изолирани под проекта `fireradar-dev`. Спри само този локален стек с `docker compose -p fireradar-dev down` (без `-v`, за да запазиш локалната база).
+Ако друг Docker проект вече използва `172.30.0.0/24`, за локалния стек задай отделен `FIRERADAR_EDGE_SUBNET`/`FIRERADAR_EDGE_IP_RANGE` и съответните `FIRERADAR_CADDY_IP`, `FIRERADAR_WEB_IP` и `TRUST_PROXY`; стандартният Caddy адрес остава `172.30.0.2`.
 
 **4. Екипни акаунти** (паролите са поне 14 знака):
 
@@ -193,7 +200,7 @@ read -rsp "Admin password: " ADMIN_PASSWORD; echo
 read -rp "Dispatcher email: " DISPATCHER_EMAIL
 read -rsp "Dispatcher password: " DISPATCHER_PASSWORD; echo
 export ADMIN_EMAIL ADMIN_PASSWORD DISPATCHER_EMAIL DISPATCHER_PASSWORD
-docker compose exec -e ADMIN_EMAIL -e ADMIN_PASSWORD -e DISPATCHER_EMAIL -e DISPATCHER_PASSWORD api npm run provision:users
+docker compose -p fireradar-dev exec -e ADMIN_EMAIL -e ADMIN_PASSWORD -e DISPATCHER_EMAIL -e DISPATCHER_PASSWORD api npm run provision:users
 unset ADMIN_EMAIL ADMIN_PASSWORD DISPATCHER_EMAIL DISPATCHER_PASSWORD
 ```
 
@@ -232,13 +239,14 @@ python -m unittest ml.test_train
 | `ALLOWED_ORIGINS` | само `https://fireradar-bg.org`, `https://www.fireradar-bg.org`, `https://admin.fireradar-bg.org` |
 | `VITE_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Turnstile (публичният ключ се вгражда при build) |
 | `FIRMS_MAP_KEY` | почасово зареждане на засичания |
+| `MQTT_USERNAME`, `MQTT_PASSWORD` | удостоверяване към вътрешния MQTT broker |
 | `TUNNEL_TOKEN` | токен на Cloudflare тунела |
 
 ```bash
-docker compose up --build -d
+docker compose --profile tunnel up --build -d
 ```
 
-В Cloudflare Zero Trust тунелът публикува трите адреса към `http://caddy:80`. Адресът на Caddy (`172.30.0.2`) е фиксиран и защитен с `ip_range` на мрежата, за да не го заема друг контейнер след рестарт. Само този прокси е доверен за адреса на клиента.
+В Cloudflare Zero Trust тунелът публикува трите адреса към `http://caddy:80`. Адресът на Caddy (`172.30.0.2`) и nginx (`172.30.0.3`) са фиксирани; Caddy е входният proxy, а nginx препраща `/api/*` към API. Tunnel профилът се включва изрично, за да не се стартира при локална работа.
 
 **Поддръжка:**
 

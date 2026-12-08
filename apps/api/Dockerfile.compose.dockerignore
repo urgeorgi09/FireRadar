@@ -1,0 +1,16 @@
+.git
+.env
+.env.*
+**/.env
+**/.env.*
+**/node_modules
+**/dist
+**/__pycache__
+**/*.pyc
+data/
+mobile/
+firmware/
+services/
+ml/*
+!ml/fire_risk.onnx
+!ml/model_meta.json

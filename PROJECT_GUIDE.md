@@ -62,6 +62,7 @@ FireRadar е уеб приложение за наблюдение и демон
 |---|---|---|
 | API unit + route тестове | **66** | FWI, ONNX, auth/cookies/CSRF, FIRMS, Open-Meteo, сигнали, кули, дронове, сензори, audit log |
 | DB integration тест | **1** (пропуснат без DB) | Идемпотентност на миграциите върху изолирана PostgreSQL схема |
+| Shared пакет | **9** | FWI класове и останалите общи модули |
 | Python ML unit тестове | **12** | Клетъчна мрежа, PIP маска, клъстеризиране, masked/positive приоритет, bootstrap CI |
 
 ### Сигурност
@@ -76,7 +77,7 @@ FireRadar е уеб приложение за наблюдение и демон
 | Rate limit — вход | 10 опита / 15 мин на IP |
 | Rate limit — сигнали | 5 / час на IP |
 | Rate limit — replay | 10 / мин |
-| Доверен прокси | само 172.30.0.2 (Caddy) |
+| Доверени прокси | 172.30.0.2 (Caddy) и 172.30.0.3 (nginx) |
 
 ### Инфраструктура
 
@@ -102,9 +103,12 @@ FireRadar е уеб приложение за наблюдение и демон
                                |
                                v
                        Caddy reverse proxy (:80)
-                         ├─ /api/* -> Fastify API
+                         ├─ /api/* -> Nginx
                          ├─ /docs* -> Swagger
                          └─ останалите пътища -> Nginx / React SPA
+                                                   |
+                                                   v
+                                            Fastify API (/api/*)
                                                    |
                                                    v
                                             PostgreSQL + PostGIS
@@ -128,7 +132,7 @@ ML pipeline (ръчно стартиране)
 - **API:** Fastify, TypeScript, PostgreSQL клиента `postgres`, Zod за част от входните проверки, JWT за екипни сесии, bcrypt за пароли, ONNX Runtime за inference.
 - **База:** PostgreSQL 16 с PostGIS 3.4.
 - **ML/data:** Python, pandas, NumPy, LightGBM, scikit-learn, ONNX conversion, requests, Shapely.
-- **Proxy:** Caddy зад Cloudflare Tunnel; Caddy приема HTTP на вътрешен порт 80, а Nginx е вътре в web контейнера за SPA и локално препращане към API.
+- **Proxy:** Caddy зад незадължителния Cloudflare Tunnel; Caddy приема HTTP на вътрешен порт 80, nginx обслужва SPA и препраща `/api/*` и WebSocket upgrade към API.
 - **Оркестрация:** Docker Compose.
 
 ## 3. Пътища, имена на домейни и състояние на публикуването
@@ -141,7 +145,7 @@ ML pipeline (ръчно стартиране)
 
 Системата работи на Ubuntu сървър зад Cloudflare Tunnel. HTTPS се прекратява от Cloudflare, `cloudflared` се свързва навън, а Caddy слуша само вътрешно. Не са нужни отворени входящи портове.
 
-Compose изисква `JWT_SECRET`, `POSTGRES_PASSWORD` и `TUNNEL_TOKEN` от root `.env`; не записвай реални стойности в Git или документацията. При вече създаден PostgreSQL volume смяната на `POSTGRES_PASSWORD` в `.env` не сменя автоматично паролата на ролята в базата.
+Compose изисква `JWT_SECRET`, `POSTGRES_PASSWORD`, `MQTT_USERNAME` и `MQTT_PASSWORD` от root `.env`; `TUNNEL_TOKEN` е необходим само с профила `tunnel`. Не записвай реални стойности в Git или документацията. При вече създаден PostgreSQL volume смяната на `POSTGRES_PASSWORD` в `.env` не сменя автоматично паролата на ролята в базата.
 
 ## 4. Публичен потребител и екипен достъп
 
@@ -192,7 +196,7 @@ Compose изисква `JWT_SECRET`, `POSTGRES_PASSWORD` и `TUNNEL_TOKEN` от 
 
 ## 6. API endpoint-ите
 
-В `apps/api/src/index.ts` route модулите се монтират със следните prefix-и. Fastify слуша на порт 3000 вътре в контейнера; Compose публикува localhost порт 3001. Production Caddy препраща `/api/...` към същите API пътища, като премахва `/api` префикса.
+В `apps/api/src/index.ts` route модулите се монтират със следните prefix-и. Fastify слуша на порт 3000 вътре в контейнера; локалният Compose проект публикува localhost порт 13002 по подразбиране. Caddy препраща `/api/...` към nginx, който премахва `/api` префикса и изпраща заявката към Fastify.
 
 | Prefix | Endpoint-и | Роля / цел |
 |---|---|---|
@@ -282,11 +286,12 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 | [README.md](./README.md) | Стартиране, домейн план, env променливи, указания за публикуване и създаване на защитени екипни акаунти. |
 | [DONEWORK.md](./DONEWORK.md) | Статус на по-ранния план от шест блока и отметнати/оставащи задачи. |
 | [PROJECT_GUIDE.md](./PROJECT_GUIDE.md) | Настоящият архитектурен и файл-по-файл справочник. |
-| [Caddyfile](./Caddyfile) | Reverse proxy към API/docs/web на вътрешен HTTP порт 80; публичният HTTPS се прекратява от Cloudflare Tunnel. |
-| [docker-compose.yml](./docker-compose.yml) | Контейнери, env wiring, loopback-публикуване на dev портове, мрежи, volumes и DB healthcheck. Няма production profile; пълният стек включва Caddy и Cloudflare Tunnel. Изисква root `.env`. |
-| [.dockerignore](./.dockerignore) | Изключва secrets, dependencies, build output и runtime geodata от root API image context-а. |
+| [Caddyfile](./Caddyfile) | Reverse proxy към nginx за `/api/*`, директно към API за docs и към web за останалото; публичният HTTPS се прекратява от Cloudflare Tunnel. |
+| [docker-compose.yml](./docker-compose.yml) | Контейнери, env wiring, loopback-публикуване на dev портове, мрежи, изолирани project volumes и DB/MQTT healthchecks. Cloudflare Tunnel се включва с `--profile tunnel`. |
+| [.dockerignore](./.dockerignore) | Изключва secrets, dependencies, build output, geodata, ML и неползваните mobile/firmware/services от root web image context-а. |
+| [apps/api/Dockerfile.compose.dockerignore](./apps/api/Dockerfile.compose.dockerignore) | API build context allowlist; запазва нужните ONNX assets, без да включва останалото съдържание на `ml/`. |
 | [apps/api/.dockerignore](./apps/api/.dockerignore) | Защитава самостоятелния API Dockerfile при build с `apps/api/` като context. |
-| [apps/web/.dockerignore](./apps/web/.dockerignore) | Изключва secrets, dependencies, build output и logs от web image context-а. |
+| [apps/web/.dockerignore](./apps/web/.dockerignore) | Игнорира файлове при самостоятелен web context; Compose използва root context и root `.dockerignore`. |
 | [.gitignore](./.gitignore) | Изключва dependencies, build output, `.env`, CSV/GeoTIFF. |
 | [requirements.txt](./requirements.txt) | Python библиотеки за geodata/download/ML pipeline. |
 | [download_firms_full.py](./download_firms_full.py) | Изтегля VIIRS FIRMS засичания за България на части и записва CSV; API ключ се подава като CLI аргумент. |
@@ -326,19 +331,30 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 | [apps/api/src/jobs/importRecentFires.ts](./apps/api/src/jobs/importRecentFires.ts) | Почасов NASA FIRMS VIIRS NRT импорт от Suomi-NPP, NOAA-20 и NOAA-21: API key от environment, timeout/retry, high/nominal confidence, редова валидация, PostGIS филтър по граница и stable `source_id` дедупликация. Временен FIRMS отказ за един продукт се логва, без да блокира импорт от другите или спира API. |
 | [apps/api/src/jobs/updateForecasts.ts](./apps/api/src/jobs/updateForecasts.ts) | Тегли прогноза на представителни точки, пресмята FWI/ML за клетките и пакетно upsert-ва forecast редове. |
 | [apps/api/src/jobs/recoverDrones.ts](./apps/api/src/jobs/recoverDrones.ts) | При API старт връща незавършените симулационни дрон мисии в `idle` и ги позиционира обратно в базата. |
-| [apps/api/src/services/fwi.ts](./apps/api/src/services/fwi.ts) | TypeScript реализация на FWI компонентите, дневна памет, FWI class thresholds и обяснение на български. |
+| [apps/api/src/services/fwi.ts](./apps/api/src/services/fwi.ts) | API re-export към общата реализация на FWI компонентите, класовите прагове и обясненията в `@fireradar/shared`. |
 | [apps/api/src/services/model.ts](./apps/api/src/services/model.ts) | Зарежда ONNX + model metadata; feature mapping, score/classification, explanation и FWI fallback. |
 | [apps/api/src/services/openMeteo.ts](./apps/api/src/services/openMeteo.ts) | Повторни опити, изчакване и таймаут за заявки към Open-Meteo Archive. |
 | [apps/api/src/services/bulgariaBoundary.ts](./apps/api/src/services/bulgariaBoundary.ts) | Зарежда и валидира boundary GeoJSON от local data или `/app/data`. |
 | [apps/api/src/services/turnstile.ts](./apps/api/src/services/turnstile.ts) | Server-side Cloudflare Turnstile Siteverify HTTP call; provider failure става грешка, не успешна CAPTCHA. |
 | `apps/api/src/services/*.test.ts` | Unit тестове за FWI, ONNX/model score и fallback, Open-Meteo retry поведението и Turnstile success/failure/provider error. |
 | [apps/api/Dockerfile](./apps/api/Dockerfile) | API image definition за отделно build изпълнение; приема `apps/api/` като build context, защитен от [apps/api/.dockerignore](./apps/api/.dockerignore). |
-| [apps/api/Dockerfile.compose](./apps/api/Dockerfile.compose) | Compose API image; context-ът е коренът, копира API dependency manifests и ONNX assets, после `COPY apps/api/ .`, компилира TypeScript и пуска `dist/index.js`. Root `.dockerignore` не допуска `.env`, `node_modules` или стар `dist` в image. |
+| [apps/api/Dockerfile.compose](./apps/api/Dockerfile.compose) | Compose API image с корен context; инсталира pnpm workspace зависимостите, компилира shared и API и стартира `apps/api/dist/index.js`. |
 | [apps/api/package.json](./apps/api/package.json) | API scripts/dependencies и SPDX package license `AGPL-3.0-only`: build, test, dev, Fastify, PostgreSQL, JWT, Zod, bcrypt, ONNX Runtime. |
-| `apps/api/package-lock.json` | Точни dependency версии за reproducible `npm ci`. |
+| `apps/api/package-lock.json` | Legacy npm lockfile; workspace CI и Docker builds използват root `pnpm-lock.yaml`. |
 | [apps/api/tsconfig.json](./apps/api/tsconfig.json) | API TypeScript compiler options. |
 | [apps/api/vitest.config.ts](./apps/api/vitest.config.ts) | Vitest test runner configuration. |
 | `apps/api/.env` | Локална API конфигурация, ако се използва; не включвай стойности в този guide или production image. |
+
+### Shared package
+
+| Файл | Какво прави |
+|---|---|
+| [packages/shared/package.json](./packages/shared/package.json) | Публикува `@fireradar/shared` от `dist` с декларации за типовете. |
+| [packages/shared/src/fwi.ts](./packages/shared/src/fwi.ts) | Чиста TypeScript FWI логика, класови прагове и български обяснения. |
+| [packages/shared/src/fwi.test.ts](./packages/shared/src/fwi.test.ts) | Unit тестове за границите на FWI класовете. |
+| [packages/shared/src/labels.ts](./packages/shared/src/labels.ts) | Общите етикети за статуси, роли и audit действия. |
+| [packages/shared/src/types.ts](./packages/shared/src/types.ts) | Типове, споделени между API и web. |
+| [packages/shared/src/schemas.ts](./packages/shared/src/schemas.ts) | Zod схеми за alerts/sensors и бъдещите push/location payload-и. |
 
 ### Web файлове
 
@@ -356,7 +372,6 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 | [apps/web/src/components/iconPaths.ts](./apps/web/src/components/iconPaths.ts) | Типизиран набор от SVG path данни и имена на икони. |
 | [apps/web/src/components/iconDom.ts](./apps/web/src/components/iconDom.ts) | Създава SVG DOM елементи за MapLibre markers. |
 | [apps/web/src/lib/maplibre.ts](./apps/web/src/lib/maplibre.ts) | Единна конфигурация на MapLibre: импортира пакетния module worker като Vite asset с хеширано име, задава URL чрез `setWorkerUrl()` и избира Carto basemap според темата. |
-| [apps/web/src/lib/labels.ts](./apps/web/src/lib/labels.ts) | Централен речник за превод на API кодове към потребителски текст: статуси на сигнали (pending → Чакащ), статуси на дронове, действия от audit log и роли. |
 | [apps/web/src/components/Turnstile.tsx](./apps/web/src/components/Turnstile.tsx) | Включва Cloudflare challenge widget и съобщава challenge token към формата. |
 | [apps/web/src/pages/MapPage.tsx](./apps/web/src/pages/MapPage.tsx) | Публична карта с CARTO basemap според избраната тема, риск-клетки, относителен риск, live polling, FIRMS/replay и simulation controls. При излизане от повторение FIRMS източникът първо се изчиства, а изчакващи callbacks от стария режим се откачат/игнорират; живият слой после се попълва само с последните засичания. Включва празно състояние, час на последната прогноза и връзка към изходния код в разгънатата мобилна легенда. |
 | [apps/web/src/pages/AlertsPage.tsx](./apps/web/src/pages/AlertsPage.tsx) | Безвходна форма и Turnstile; за dispatcher/admin показва и управлява сигнали. |
@@ -367,10 +382,10 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 | `apps/web/src/assets/*` | Статични изображения, използвани от приложението. Неизползваните Vite template assets са премахнати. |
 | [apps/web/index.html](./apps/web/index.html) | HTML shell за Vite build. |
 | [apps/web/vite.config.ts](./apps/web/vite.config.ts) | React plugin, отделен MapLibre chunk и dev proxy `/api` към localhost API; разрешава локалния `admin.localhost` host. Worker-ът вече се обработва от Vite чрез `?url` в `apps/web/src/lib/maplibre.ts`, а не чрез ръчно копиране от plugin. |
-| [apps/web/nginx.conf](./apps/web/nginx.conf) | Production static SPA fallback, `/api` reverse proxy към API, proxy IP headers, CSP/security headers и JavaScript MIME type за `.js`/`.mjs` assets. |
-| [apps/web/Dockerfile](./apps/web/Dockerfile) | Multi-stage Vite build и Nginx static runtime; Turnstile public site key се подава build arg. |
+| [apps/web/nginx.conf](./apps/web/nginx.conf) | Production static SPA fallback, `/api` reverse proxy към API, отделен WebSocket upgrade маршрут, proxy IP headers, CSP/security headers и JavaScript MIME type за `.js`/`.mjs` assets. |
+| [apps/web/Dockerfile](./apps/web/Dockerfile) | Multi-stage корен-context build; компилира shared преди Vite и включва Nginx static runtime. Turnstile public site key се подава build arg. |
 | [apps/web/package.json](./apps/web/package.json) | React/Vite dependencies, `AGPL-3.0-only` package license и `build`, `lint`, `dev`, `preview` scripts. |
-| `apps/web/package-lock.json` | Точни Web dependency versions. |
+| `apps/web/package-lock.json` | Legacy npm lockfile; workspace CI и Docker builds използват root `pnpm-lock.yaml`. |
 | [apps/web/tsconfig.json](./apps/web/tsconfig.json), [apps/web/tsconfig.app.json](./apps/web/tsconfig.app.json), [apps/web/tsconfig.node.json](./apps/web/tsconfig.node.json) | TypeScript project references и compiler config за app/tooling. |
 | [apps/web/.oxlintrc.json](./apps/web/.oxlintrc.json) | Oxlint rule/plugin config. |
 | [apps/web/.gitignore](./apps/web/.gitignore) | Игнорира локални web-generated/dependency files. |
@@ -397,24 +412,23 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 
 [.github/workflows/ci.yml](./.github/workflows/ci.yml) при push към `main` и pull request:
 
-1. **unit-tests** — API `npm ci`, `npx vitest run --exclude "**/*.integration.test.ts"` (66 unit теста) и TypeScript build.
-2. **web-build** — Web `npm ci`, `npm run lint` (Oxlint) и `npm run build` (Vite).
-3. **docker-builds** — Docker image builds за API и web след успешните unit/build jobs.
-4. **integration-test** — Стартира PostGIS 16-3.4, изчаква readiness, компилира API, прилага `schema.sql` + pgcrypto, пуска `npx vitest run --config vitest.config.ts` (всички 66 unit + 1 integration тест), след което стартира API и проверява `GET /health` с `curl --fail`.
+1. **workspace-checks** — един `pnpm install --frozen-lockfile` под Node 22, shared/API тестове с PostGIS миграционен integration тест, web lint, workspace build и API health check.
+2. **mobile-check** и **bridge-tests** — временни no-op jobs, докато няма mobile app и hardware-bridge тестове.
+3. **docker-builds** — API, web и hardware-bridge image builds след успешните останали jobs.
 
 ## 11. Тестове и проверки, които са налични
 
-- API `npm test` (`vitest run`) — включва 401/403 за `/towers` и `/drones`, 400 за координати/описание/Turnstile, 409 за непотвърден пожар, login/сигнални лимити, sensor-key hashing, Open-Meteo/FIRMS отказ, FIRMS retry/dedup/невалидни редове/реален CSV layout, студен/влажен и горещ/сух `predictRisk()` и drone recovery.
+- `pnpm --filter @fireradar/shared test` — 9 теста за общите FWI класове и споделен пакет.
+- `pnpm --filter @fireradar/api test` — включва 401/403 за `/towers` и `/drones`, 400 за координати/описание/Turnstile, 409 за непотвърден пожар, login/сигнални лимити, sensor-key hashing, Open-Meteo/FIRMS отказ, FIRMS retry/dedup/невалидни редове/реален CSV layout, студен/влажен и горещ/сух `predictRisk()` и drone recovery. PostgreSQL миграционният тест се пропуска без `MIGRATION_TEST_DATABASE_URL`.
 - [apps/api/src/db/migrate.integration.test.ts](./apps/api/src/db/migrate.integration.test.ts) изпълнява sensor-key миграцията два пъти върху изолирана PostgreSQL схема, когато е зададен `MIGRATION_TEST_DATABASE_URL`; иначе тестът се пропуска.
 - `python -m unittest ml.test_train` — 12 теста за v2 API: клетъчна мрежа, PIP маска, клъстеризиране на събития, masked/positive приоритет и bootstrap CI.
-- API `npm run build` — TypeScript compile.
-- Web `npm run build` — `tsc -b` плюс Vite production bundle.
-- Web `npm run lint` — Oxlint без предупреждения.
+- `pnpm -r build` — TypeScript и Vite production builds на workspace пакетите.
+- `pnpm --filter @fireradar/web lint` — Oxlint.
 - Web build отделя MapLibre в собствен chunk; той остава около 1.08 MB minified (293 KB gzip) и затова Vite продължава да предупреждава за размер над 500 KB.
 - Vite build издава MapLibre worker като asset с хеширано име, което избягва постоянен URL и проблеми със стар кеширан worker.
-- `docker compose config --quiet` — проверява YAML/env expansion; пълната конфигурация изисква `JWT_SECRET`, `POSTGRES_PASSWORD` и `TUNNEL_TOKEN`.
+- `docker compose -p fireradar-dev config --quiet` — проверява YAML/env expansion; изисква `JWT_SECRET` и `POSTGRES_PASSWORD`. `TUNNEL_TOKEN` е нужен само с профила `tunnel`.
 - Оперативните действия за сигнали, tower alerts и ръчни drone status промени пишат в `audit_log` в същата транзакция като промяната; API тестове проверяват tower/drone audit insert.
-- Rate limit адресът идва през Caddy, фиксиран с IP `172.30.0.2`; само този proxy е доверен от Fastify (`TRUST_PROXY`), а API портът е вързан към loopback на хоста. Не приемай произволен `X-Forwarded-For` от клиент.
+- Rate limit адресът идва през Caddy (`172.30.0.2`) и nginx (`172.30.0.3`); Fastify доверява само тези два proxy адреса (`TRUST_PROXY`), а API портът е вързан към loopback на хоста. Не приемай произволен `X-Forwarded-For` от клиент.
 - Popup DOM-ът за сигнални описания е текстов: `MapPage` задава `textContent`, а `OperationsPage` използва `createPopup` с `textContent`. В web source няма `innerHTML`, `setHTML` или `dangerouslySetInnerHTML`.
 
 Build/test командите не потвърждават DNS, Cloudflare Tunnel, CAPTCHA keys, production reachability или PostgreSQL backup. Проверките на конкретни локални контейнери и браузърни заглавки са моментни и не бива да се приемат като доказателство за текущото production състояние.
@@ -433,8 +447,8 @@ Build/test командите не потвърждават DNS, Cloudflare Tunn
 10. **Дрон таймерите са process-local.** При API restart активните симулационни мисии се зануляват в `idle` и дроновете се връщат в базата; реални мисии трябва да се управляват през устойчив job/worker.
 11. **Demo seed.** Кули/дронове са начални симулационни записи; интерфейсът маркира демо данните.
 12. **Миграции и тестове.** Идемпотентното migration ядро има PostgreSQL integration test, който създава изолирана схема и изпълнява миграциите два пъти (включително миграция 005 за smoke_density/temperature). CI подава `MIGRATION_TEST_DATABASE_URL` и тестът се изпълнява реално.
-13. **Docker build context.** Root `.dockerignore` и `apps/web/.dockerignore` вече изключват тайни, зависимости, build output и големите runtime данни от контекстите.
-14. **Топология на Compose.** Caddy е с Docker IP `172.30.0.2`, единственият доверен прокси адрес. При публикуване провери конфликт на подмрежа и че Caddy предава адреса от `CF-Connecting-IP`; не настройвай доверие към всички прокси адреси.
+13. **Docker build context.** Build context е коренът на workspace-а; `.dockerignore` изключва тайни, зависимости и runtime директории. API има Dockerfile-specific ignore, който включва само нужните ONNX/model metadata файлове от `ml/`.
+14. **Топология на Compose.** Caddy е с Docker IP `172.30.0.2`, nginx — `172.30.0.3`; Caddy предава адреса от `CF-Connecting-IP`, nginx препраща `/api/*` към API, а Fastify доверява само двата proxy адреса. MQTT е в отделна вътрешна Docker мрежа, с auth и без публикуван host port. При конфликт на подмрежа използвай локалните `FIRERADAR_*` override-и.
 15. **Голям geodata файл.** CORINE GeoJSON е ~399 MB и се монтира read-only в API; сървърът пак трябва да има файла и достатъчно място.
 16. **Тайни и Docker контекст.** Не включвай `.env` файлове или ключове в Git/image-ите. Root ignore файловете изключват локални secrets от build контекстите; ако тайна е била публикувана или включена в image, ротирай я и провери историята на действителното Git хранилище.
 17. **Относителен риск и FIRMS актуалност.** Моделът е на същата 0.1° клетъчна резолюция като картата, но score-ът не е калибрирана вероятност. Историческият CSV свършва през 2025 г.; отделният NRT job обновява засичанията от последните два дни, когато `FIRMS_MAP_KEY` е зададен.
@@ -443,26 +457,20 @@ Build/test командите не потвърждават DNS, Cloudflare Tunn
 
 ## 13. Команди за работа
 
-Командите от корена на проекта в текущата Windows среда:
+Командите от корена на workspace-а в текущата Windows среда:
 
 ```powershell
-# Web development
-Set-Location .\web
-npm.cmd run dev
-npm.cmd run build
-npm.cmd run lint
+# Shared and API tests
+pnpm --filter @fireradar/shared test
+pnpm --filter @fireradar/api test
 
-# API build/tests
-Set-Location ..\api
-npm.cmd run build
-npm.cmd test
+# Web lint and full workspace build
+pnpm --filter @fireradar/web lint
+pnpm -r build
 
-# Compose configuration check (root .env must define required secrets)
-Set-Location ..
-docker compose config --quiet
-
-# Full stack — only after Cloudflare Tunnel/secrets/database are ready
-docker compose up --build -d
+# Isolated local Compose project (root .env must include DB/JWT and MQTT credentials)
+docker compose -p fireradar-dev config --quiet
+docker compose -p fireradar-dev up --build -d
 ```
 
-Пълната Compose команда стартира и `caddy`/`cloudflared`; изисква валиден `.env` и подготвен Tunnel. Преди нея провери DNS, secrets, database state и Turnstile. За локално разработване стартирай само нужните услуги, например `docker compose up --build db api web`.
+Локалният Compose проект използва собствени volumes и не стартира Cloudflare Tunnel. За tunnel изрично добави `--profile tunnel`; преди production стартиране провери DNS, secrets, database state и Turnstile.

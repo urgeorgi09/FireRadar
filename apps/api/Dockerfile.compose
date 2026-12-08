@@ -1,9 +1,21 @@
 FROM node:22-slim
+
 WORKDIR /app
-COPY apps/api/package*.json ./
-RUN npm ci
-COPY apps/api/ .
+
+RUN corepack enable
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY apps/api/package.json ./apps/api/package.json
+COPY apps/web/package.json ./apps/web/package.json
+COPY packages/shared ./packages/shared
+
+RUN pnpm install --frozen-lockfile --filter @fireradar/api...
+
+COPY apps/api ./apps/api
 COPY ml/fire_risk.onnx ./ml/fire_risk.onnx
 COPY ml/model_meta.json ./ml/model_meta.json
-RUN npm run build
-CMD ["node", "dist/index.js"]
+
+RUN pnpm --filter @fireradar/shared build \
+    && pnpm --filter @fireradar/api build
+
+CMD ["node", "apps/api/dist/index.js"]
