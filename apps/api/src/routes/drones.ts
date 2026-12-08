@@ -10,6 +10,11 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import sql from '../db/client.js'
 import { requireActiveUser } from '../services/authorization.js'
+import { realtimeBus } from '../services/realtimeBus.js'
+
+function publishDroneStatus(id: number, status: string, lat: number | null, lon: number | null) {
+  realtimeBus.publish('ops', { type: 'drone.status.updated', id, status, lat, lon })
+}
 
 export default async function droneRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireActiveUser(['dispatcher', 'admin']))
@@ -87,6 +92,7 @@ export default async function droneRoutes(app: FastifyInstance) {
       return { ok: true as const, drone: updated, baseLat: drone.base_lat, baseLon: drone.base_lon, targetLat: alert.lat, targetLon: alert.lon }
     })
     if (!result.ok) return reply.status(result.status).send({ error: result.error })
+    publishDroneStatus(result.drone.id, result.drone.status, result.baseLat, result.baseLon)
     startDroneAnimation(result.drone.id, result.baseLat, result.baseLon, result.targetLat, result.targetLon, 'recon', app)
     return { drone: result.drone, message: `${result.drone.name} изпратен към сигнал #${tower_alert_id}` }
   })
@@ -151,6 +157,7 @@ export default async function droneRoutes(app: FastifyInstance) {
       return { ok: true as const, alert, drone }
     })
     if (!result.ok) return reply.status(result.status).send({ error: result.error })
+    publishDroneStatus(result.drone.id, 'en_route', result.drone.base_lat, result.drone.base_lon)
     startDroneAnimation(result.drone.id, result.drone.base_lat, result.drone.base_lon, result.alert.lat, result.alert.lon, 'recon', app)
     return { drone: result.drone, message: `${result.drone.name} изпратен към граждански сигнал #${alert_id}` }
   })
@@ -221,6 +228,7 @@ export default async function droneRoutes(app: FastifyInstance) {
       return { ok: true as const, alert, drone }
     })
     if (!result.ok) return reply.status(result.status).send({ error: result.error })
+    publishDroneStatus(result.drone.id, 'en_route', result.drone.base_lat, result.drone.base_lon)
     startDroneAnimation(result.drone.id, result.drone.base_lat, result.drone.base_lon, result.alert.lat, result.alert.lon, 'tanker', app)
     return { drone: result.drone, message: `${result.drone.name} изпратена към граждански сигнал #${alert_id}` }
   })
@@ -283,6 +291,7 @@ export default async function droneRoutes(app: FastifyInstance) {
       return { ok: true as const, drone: updated, baseLat: drone.base_lat, baseLon: drone.base_lon, targetLat: alert.lat, targetLon: alert.lon }
     })
     if (!result.ok) return reply.status(result.status).send({ error: result.error })
+    publishDroneStatus(result.drone.id, result.drone.status, result.baseLat, result.baseLon)
     startDroneAnimation(result.drone.id, result.baseLat, result.baseLon, result.targetLat, result.targetLon, 'tanker', app)
     return { drone: result.drone, message: `${result.drone.name} изпратена към пожар #${tower_alert_id}` }
   })
@@ -352,6 +361,12 @@ export default async function droneRoutes(app: FastifyInstance) {
       return { ok: true as const, drone }
     })
     if (!updated.ok) return reply.status(updated.code).send({ error: updated.error })
+    publishDroneStatus(
+      updated.drone.id,
+      updated.drone.status,
+      updated.drone.current_lat ?? null,
+      updated.drone.current_lon ?? null,
+    )
     return updated.drone
   })
 }
@@ -362,11 +377,8 @@ export default async function droneRoutes(app: FastifyInstance) {
  *   2. inspecting/firefighting: стои на целта MISSION_DURATION ms.
  *   3. returning: интерполира обратно към базата.
  *
- * Защо setInterval, а не WebSocket?
- *   Позицията се записва в базата на всяка секунда. Клиентът прави polling
- *   на /drones на всеки 5 секунди и получава последната позиция. WebSocket
- *   би бил по-ефективен за реално движение, но polling е достатъчен за
- *   симулационни дронове и опростява архитектурата.
+ * Позициите се записват в базата и се публикуват към оперативния WS канал
+ * след успешно завършване на всяка заявка.
  *
  * При грешка в UPDATE (напр. DB рестарт) дронът остава в последната записана
  * позиция, а след API рестарт recoverDrones.ts го връща в idle.
@@ -390,14 +402,17 @@ export function startDroneAnimation(
     step++
     const pos = toTarget[Math.min(step, toTarget.length - 1)]
     try {
-      await sql`
+      const [position] = await sql`
         UPDATE drones SET
           current_lat  = ${pos.lat},
           current_lon  = ${pos.lon},
           current_geom = ST_SetSRID(ST_MakePoint(${pos.lon}, ${pos.lat}), 4326),
           updated_at   = NOW()
         WHERE id = ${droneId}
+        RETURNING id
       `
+      if (position)
+        realtimeBus.publish('ops', { type: 'drone.position.updated', id: droneId, lat: pos.lat, lon: pos.lon })
     } catch (err) {
       app.log.error({ err, droneId }, 'Грешка при обновяване позицията на дрона')
     }
@@ -406,27 +421,46 @@ export function startDroneAnimation(
       clearInterval(phase1)
       const missionStatus = type === 'recon' ? 'inspecting' : 'firefighting'
       // Пристигна — сменяме статуса
-      await sql`UPDATE drones SET status = ${missionStatus}, updated_at = NOW() WHERE id = ${droneId}`
-        .catch(err => { app.log.error({ err, droneId }, 'Грешка при промяна статуса на дрона') })
+      try {
+        const [updated] = await sql`
+          UPDATE drones SET status = ${missionStatus}, updated_at = NOW()
+          WHERE id = ${droneId}
+          RETURNING id
+        `
+        if (updated) publishDroneStatus(droneId, missionStatus, targetLat, targetLon)
+      } catch (err) {
+        app.log.error({ err, droneId }, 'Грешка при промяна статуса на дрона')
+      }
 
       // Фаза 2: мисия на целта
       setTimeout(async () => {
-        await sql`UPDATE drones SET status = 'returning', updated_at = NOW() WHERE id = ${droneId}`
-          .catch(err => { app.log.error({ err, droneId }, 'Грешка при промяна статуса на дрона') })
+        try {
+          const [updated] = await sql`
+            UPDATE drones SET status = 'returning', updated_at = NOW()
+            WHERE id = ${droneId}
+            RETURNING id
+          `
+          if (updated) publishDroneStatus(droneId, 'returning', targetLat, targetLon)
+        } catch (err) {
+          app.log.error({ err, droneId }, 'Грешка при промяна статуса на дрона')
+        }
         let retStep = 0
         // Фаза 3: en_route обратно към базата
         const phase3 = setInterval(async () => {
           retStep++
           const retPos = toBase[Math.min(retStep, toBase.length - 1)]
           try {
-            await sql`
+            const [position] = await sql`
               UPDATE drones SET
                 current_lat  = ${retPos.lat},
                 current_lon  = ${retPos.lon},
                 current_geom = ST_SetSRID(ST_MakePoint(${retPos.lon}, ${retPos.lat}), 4326),
                 updated_at   = NOW()
               WHERE id = ${droneId}
+              RETURNING id
             `
+            if (position)
+              realtimeBus.publish('ops', { type: 'drone.position.updated', id: droneId, lat: retPos.lat, lon: retPos.lon })
           } catch (err) {
             app.log.error({ err, droneId }, 'Грешка при обновяване позицията на дрона')
           }
@@ -434,12 +468,15 @@ export function startDroneAnimation(
           if (retStep >= MOVE_STEPS) {
             clearInterval(phase3)
             // Прибрал се — idle
-            sql`
+            void sql`
               UPDATE drones SET
                 status = 'idle', tower_alert_id = NULL, citizen_alert_id = NULL,
                 mission_polygon = NULL, updated_at = NOW()
               WHERE id = ${droneId}
-            `.catch(err => { app.log.error({ err, droneId }, 'Грешка при приключване на мисията') })
+              RETURNING id
+            `.then(([updated]) => {
+              if (updated) publishDroneStatus(droneId, 'idle', baseLat, baseLon)
+            }).catch(err => { app.log.error({ err, droneId }, 'Грешка при приключване на мисията') })
           }
         }, 1000)
       }, MISSION_DURATION)

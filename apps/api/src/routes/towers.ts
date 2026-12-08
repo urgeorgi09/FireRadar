@@ -3,6 +3,7 @@ import { z } from 'zod'
 import sql from '../db/client.js'
 import { requireActiveUser } from '../services/authorization.js'
 import { BULGARIA_BBOX } from '../config.js'
+import { realtimeBus, toRealtimeTimestamp } from '../services/realtimeBus.js'
 
 const TowerAlertSchema = z.object({
   lat:        z.number().min(BULGARIA_BBOX.minLat).max(BULGARIA_BBOX.maxLat),
@@ -50,6 +51,16 @@ export default async function towerRoutes(app: FastifyInstance) {
           ${sql.json({ tower_id: id, confidence: body.data.confidence })})
       `
       return created
+    })
+    realtimeBus.publish('ops', {
+      type: 'tower.alert.created',
+      id: alert.id,
+      towerId: alert.tower_id,
+      status: alert.status,
+      lat: alert.lat,
+      lon: alert.lon,
+      confidence: alert.confidence,
+      createdAt: toRealtimeTimestamp(alert.created_at),
     })
     return alert
   })
@@ -112,6 +123,11 @@ export default async function towerRoutes(app: FastifyInstance) {
       return { ok: true as const, alert }
     })
     if (!updated.ok) return reply.status(updated.code).send({ error: updated.error })
+    realtimeBus.publish('ops', {
+      type: 'tower.alert.updated',
+      id: updated.alert.id,
+      status: updated.alert.status,
+    })
     return updated.alert
   })
 }

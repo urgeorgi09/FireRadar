@@ -13,7 +13,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import sql from '../db/client.js'
 
-type StaffRole = 'dispatcher' | 'admin'
+type UserRole = 'dispatcher' | 'admin' | 'pilot' | 'volunteer' | 'citizen' | 'observer'
 
 const CSRF_SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
@@ -23,6 +23,32 @@ export async function findActiveUser(id: number) {
     SELECT id, email, role, active FROM users WHERE id = ${id}
   `
   return user?.active ? user : null
+}
+
+export function requireActiveUser(allowedRoles: readonly UserRole[], opts?: { skipCsrf?: boolean }) {
+  return async (req: FastifyRequest, reply: FastifyReply) => {
+    const token = extractToken(req)
+    if (!token) return reply.status(401).send({ error: 'Не сте влезли в системата' })
+
+    let claims: { id?: unknown; exp?: unknown }
+    try {
+      claims = (req.server as any).jwt.verify(token) as { id?: unknown; exp?: unknown }
+    } catch {
+      return reply.status(401).send({ error: 'Невалиден или изтекъл токен' })
+    }
+
+    if (typeof claims.id !== 'number')
+      return reply.status(401).send({ error: 'Невалиден токен' })
+
+    const user = await findActiveUser(claims.id)
+    if (!user) return reply.status(401).send({ error: 'Потребителят е неактивен или не съществува' })
+    if (!allowedRoles.includes(user.role as UserRole))
+      return reply.status(403).send({ error: 'Нямате права за тази операция' })
+
+    if (!opts?.skipCsrf && !checkCsrf(req, reply)) return
+
+    req.user = { ...claims, id: user.id, role: user.role, email: user.email }
+  }
 }
 
 /**
@@ -53,34 +79,4 @@ function checkCsrf(req: FastifyRequest, reply: FastifyReply): boolean {
     return false
   }
   return true
-}
-
-export function requireActiveUser(allowedRoles: readonly StaffRole[], opts?: { skipCsrf?: boolean }) {
-  return async (req: FastifyRequest, reply: FastifyReply) => {
-    const token = extractToken(req)
-    if (!token) return reply.status(401).send({ error: 'Не сте влезли в системата' })
-
-    // Верифицираме JWT директно (req.jwtVerify() чете само Authorization header)
-    let claims: { id?: unknown }
-    try {
-      claims = (req.server as any).jwt.verify(token) as { id?: unknown }
-    } catch {
-      return reply.status(401).send({ error: 'Невалиден или изтекъл токен' })
-    }
-
-    if (typeof claims.id !== 'number')
-      return reply.status(401).send({ error: 'Невалиден токен' })
-
-    const user = await findActiveUser(claims.id)
-    if (!user) return reply.status(401).send({ error: 'Потребителят е неактивен или не съществува' })
-    if (!allowedRoles.includes(user.role as StaffRole))
-      return reply.status(403).send({ error: 'Нямате права за тази операция' })
-
-    // CSRF проверка за state-changing заявки
-    if (!opts?.skipCsrf) {
-      if (!checkCsrf(req, reply)) return
-    }
-
-    req.user = { ...claims, id: user.id, role: user.role, email: user.email }
-  }
 }

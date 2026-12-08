@@ -59,7 +59,10 @@ describe('tower operational routes', () => {
         const statement = strings.join('')
         statements.push(statement)
         if (statement.includes('INSERT INTO tower_alerts'))
-          return [{ id: 9, status: 'pending' }]
+          return [{
+            id: 9, tower_id: 1, lat: 42.6, lon: 23.3, confidence: 0.9,
+            status: 'pending', created_at: new Date('2026-12-01T10:00:00.000Z'),
+          }]
         return []
       }),
     )

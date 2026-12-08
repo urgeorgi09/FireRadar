@@ -34,6 +34,24 @@
 - Scoped the workspace packages as `@fireradar/api` and `@fireradar/web`.
 - Added a shared root TypeScript configuration and generated `pnpm-lock.yaml` from the existing npm lockfiles.
 
+## Stage 1c — Containerization and CI ✅
+
+### Changes
+- Updated the API and web Dockerfiles to build from the repository root, install the pnpm workspace dependencies, and build `@fireradar/shared` before their apps. The API image includes the ONNX assets; `.env` files remain excluded from build contexts.
+- Added a root `.dockerignore` for local/runtime directories and an API-specific ignore file to include only the required model assets.
+- Routed Caddy `/api/*` requests through nginx while preserving `CF-Connecting-IP`. Added nginx WebSocket upgrade proxy headers and the required `wss://` CSP connect sources.
+- Updated Compose for the monorepo Dockerfiles and isolated project volumes. Added authenticated Mosquitto with anonymous access disabled, no host-published MQTT port, and a dedicated internal network; added the hardware-bridge placeholder. The Cloudflare Tunnel now requires the explicit `tunnel` profile. Default Caddy IP remains `172.30.0.2`, and `./data` remains mounted read-only.
+- Reworked CI around Node 22 and pnpm with one `pnpm install --frozen-lockfile`; added shared/API tests, web lint, workspace build, API health check, Docker builds, and documented no-op mobile and bridge jobs.
+- Updated README and project guide for the new workspace, local Compose ports, MQTT credentials, and tunnel profile. `migrate2.sql` was retained pending deployed-database state checks.
+
+### Validation
+- Node 22: frozen install, shared tests (9 passed), API tests (66 passed; 1 integration test skipped without a database URL), web lint, and `pnpm -r build` passed.
+- With the migration database configured against an isolated test schema, all 67 API tests passed.
+- `docker compose -p fireradar-dev build` and `up` passed. The web loaded through nginx; API `/health` returned HTTP 200 directly and through Caddy → nginx → API. Caddy and nginx configuration checks passed; MQTT was healthy and had no published host port.
+- `pnpm -r why zod` reported a single version, `4.6.7`. `act` was unavailable, so the GitHub Actions workflow still needs a hosted run.
+- Caddy supports WebSocket upgrades through `reverse_proxy`, and nginx forwards the upgrade headers. A successful WebSocket handshake was not tested because the API currently has no `/ws` handler.
+- Local verification used Compose project `fireradar-dev`. The host already had `172.30.0.0/24` allocated, so that dev run used `172.31.0.0/24`; the default Compose Caddy address remains unchanged.
+
 ## Database migration file comparison
 
 `migrate2.sql` is a one-off DDL file, not a replacement for `apps/api/src/db/migrate.ts`.
@@ -44,6 +62,18 @@ transactional updates. Migration 001 handles legacy plaintext sensor keys, while
 cover drone/alert relationships, the extinguished-alert status, and tower sensor measurements.
 Do not delete `migrate2.sql` until deployed database states have been checked and any required
 changes are represented in the versioned migration history.
+
+## Stage 2a — Volunteer, alert, drone, and tower migrations ✅
+
+- Added transactional, versioned migrations 006–010 to `apps/api/src/db/migrate.ts`; reruns skip recorded versions. Migration 006 widens the `users.role` CHECK without invalidating existing roles and adds volunteer profiles and drone operators.
+- Migration 007 adds push subscriptions with spatial indexing and radius validation, plus alert photo, camera-heading, and idempotency fields. Migration 008 adds volunteer locations and missions. Migration 009 adds airspace zones, drone metadata, and drone missions with a partial index for active missions. Migration 010 adds tower telemetry and tower hardware/last-seen fields.
+- Kept `schema.sql` unchanged: these are forward migrations applied after the base schema on both existing databases and fresh volumes.
+
+### Validation
+- The PostgreSQL integration test runs against an isolated schema and verifies double execution preserves migration-created data.
+- Existing demo data survives: all 8 towers and 8 drones remain, with `is_simulated = true` for the drones.
+- Verified the role CHECK accepts the expanded role set and that invalid camera heading, push radius, and mission statuses are rejected.
+- API TypeScript build and the migration integration test passed.
 
 ## Dependency versions after `pnpm import`
 

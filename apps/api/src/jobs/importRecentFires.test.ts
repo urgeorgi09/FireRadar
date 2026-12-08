@@ -83,7 +83,10 @@ describe('recent FIRMS import', () => {
       return { ok: true, text: async () => text } as Response
     })
     vi.stubGlobal('fetch', fetchMock)
-    query.mockResolvedValue([{ id: 1 }, { id: 2 }])
+    query.mockResolvedValue([
+      { cell_id: 7, count: 1, detected_at: new Date('2026-11-07T00:00:00.000Z') },
+      { cell_id: 8, count: 1, detected_at: new Date('2026-11-07T00:00:00.000Z') },
+    ])
 
     await expect(importRecentFires()).resolves.toBe(2)
     expect(fetchMock).toHaveBeenCalledTimes(3)

@@ -1,5 +1,6 @@
 import sql from '../db/client.js'
 
+// TODO: Integrate drone recovery with the realtime event flow in the next step.
 export async function recoverDrones() {
   const drones = await sql`
     UPDATE drones

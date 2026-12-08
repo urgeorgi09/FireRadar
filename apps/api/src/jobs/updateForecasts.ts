@@ -10,8 +10,9 @@
  */
 import sql from '../db/client.js'
 import { predictRisk, type PredictInput } from '../services/model.js'
-import { fwiSeries, INITIAL_STATE, type Weather } from '@fireradar/shared'
+import { fwiSeries, INITIAL_STATE, RiskLevelSchema, type RiskLevel, type Weather } from '@fireradar/shared'
 import { BULGARIA_BBOX, METEO_STEP } from '../config.js'
+import { realtimeBus } from '../services/realtimeBus.js'
 
 function getRepresentativePoints() {
   const points: { lat: number; lon: number }[] = []
@@ -219,7 +220,7 @@ export async function updateForecasts() {
   const PRED_BATCH = 100
   const forecasts: {
     cell_id: number; forecast_at: string
-    fwi: number; risk_level: string; risk_score: number
+    fwi: number; risk_level: RiskLevel; risk_score: number
     risk_source: 'model' | 'fwi'; explanation: string
   }[] = []
 
@@ -233,7 +234,7 @@ export async function updateForecasts() {
         cell_id:     p.cell_id,
         forecast_at: p.forecast_at,
         fwi:         p.fwi,
-        risk_level:  pred.risk_level,
+        risk_level:  RiskLevelSchema.parse(pred.risk_level),
         risk_score:  pred.risk_score,
         risk_source: pred.source,
         explanation: pred.explanation,
@@ -242,17 +243,35 @@ export async function updateForecasts() {
   }
 
   const INSERT_BATCH = 1000
-  for (let i = 0; i < forecasts.length; i += INSERT_BATCH) {
-    await sql`
-      INSERT INTO risk_forecasts ${sql(forecasts.slice(i, i + INSERT_BATCH))}
-      ON CONFLICT (cell_id, forecast_at) DO UPDATE SET
-        fwi         = EXCLUDED.fwi,
-        risk_level  = EXCLUDED.risk_level,
-        risk_score  = EXCLUDED.risk_score,
-        risk_source = EXCLUDED.risk_source,
-        explanation = EXCLUDED.explanation,
-        created_at  = NOW()
-    `
+  await sql.begin(async tx => {
+    for (let i = 0; i < forecasts.length; i += INSERT_BATCH) {
+      await tx`
+        INSERT INTO risk_forecasts ${tx(forecasts.slice(i, i + INSERT_BATCH))}
+        ON CONFLICT (cell_id, forecast_at) DO UPDATE SET
+          fwi         = EXCLUDED.fwi,
+          risk_level  = EXCLUDED.risk_level,
+          risk_score  = EXCLUDED.risk_score,
+          risk_source = EXCLUDED.risk_source,
+          explanation = EXCLUDED.explanation,
+          created_at  = NOW()
+      `
+    }
+  })
+
+  const latestByCell = new Map<number, typeof forecasts[number]>()
+  for (const forecast of forecasts) {
+    if (!latestByCell.has(forecast.cell_id))
+      latestByCell.set(forecast.cell_id, forecast)
+  }
+  const updatedAt = new Date().toISOString()
+  for (const forecast of latestByCell.values()) {
+    realtimeBus.publish('public', {
+      type: 'risk.cell.updated',
+      cellId: forecast.cell_id,
+      riskLevel: forecast.risk_level,
+      riskScore: forecast.risk_score,
+      updatedAt,
+    })
   }
 
   console.log(`[OK] Записани ${forecasts.length} прогнози (истински FWI)`)

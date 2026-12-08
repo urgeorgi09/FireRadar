@@ -1,4 +1,5 @@
 export * from './fwi.js'
 export * from './labels.js'
 export * from './schemas.js'
+export { REALTIME_REAUTH_CLOSE_CODE } from './types.js'
 export type * from './types.js'

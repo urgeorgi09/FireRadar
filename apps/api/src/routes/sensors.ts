@@ -17,6 +17,7 @@ import { generateSensorApiKey, hashSensorApiKey } from '../services/sensorApiKey
 import { requireActiveUser } from '../services/authorization.js'
 import { loadBulgariaBoundaryGeoJSON } from '../services/bulgariaBoundary.js'
 import { SensorAlertPayloadSchema } from '@fireradar/shared'
+import { realtimeBus, toRealtimeTimestamp } from '../services/realtimeBus.js'
 
 // Зарежда веднъж при стартиране — не при всяка заявка
 let _boundary: string | null = null
@@ -55,22 +56,6 @@ export default async function sensorRoutes(app: FastifyInstance) {
 
     const { lat, lon, confidence, smoke_density, temperature } = body.data
 
-    // Записваме всички показатели, включително незадължителните сензорни стойности.
-    // Колоните smoke_density и temperature са nullable — ако сензорът не ги подава,
-    // остават NULL; не ги изхвърляме, за да не загубим реални данни.
-    const [alert] = await sql`
-      INSERT INTO tower_alerts (tower_id, lat, lon, geom, confidence, smoke_density, temperature)
-      VALUES (
-        ${keyRow.tower_id},
-        ${lat}, ${lon},
-        ST_SetSRID(ST_MakePoint(${lon}, ${lat}), 4326),
-        ${confidence},
-        ${smoke_density ?? null},
-        ${temperature ?? null}
-      )
-      RETURNING id, tower_id, lat, lon, confidence, smoke_density, temperature, status, created_at
-    `
-
     // Проверяваме координатите по границата на България
     const [{ inside }] = await sql`
       SELECT ST_Intersects(
@@ -78,19 +63,42 @@ export default async function sensorRoutes(app: FastifyInstance) {
         ST_SetSRID(ST_GeomFromGeoJSON(${loadBoundary()}), 4326)
       ) AS inside
     `
-    if (!inside) {
-      // Изтриваме вмъкнатия ред — координатите са извън България
-      await sql`DELETE FROM tower_alerts WHERE id = ${alert.id}`
+    if (!inside)
       return reply.status(400).send({ error: 'Координатите трябва да са в България' })
-    }
 
-    // Audit запис за сензорен сигнал
-    await sql`
-      INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
-      VALUES (NULL, ${`sensor:tower${keyRow.tower_id}`}, 'sensor_tower_alert', ${String(alert.id)},
-        ${sql.json({ tower_id: keyRow.tower_id, confidence, smoke_density: smoke_density ?? null, temperature: temperature ?? null })})
-    `
+    const alert = await sql.begin(async tx => {
+      const [created] = await tx`
+        INSERT INTO tower_alerts (tower_id, lat, lon, geom, confidence, smoke_density, temperature)
+        VALUES (
+          ${keyRow.tower_id},
+          ${lat}, ${lon},
+          ST_SetSRID(ST_MakePoint(${lon}, ${lat}), 4326),
+          ${confidence},
+          ${smoke_density ?? null},
+          ${temperature ?? null}
+        )
+        RETURNING id, tower_id, lat, lon, confidence, smoke_density, temperature, status, created_at
+      `
+      if (!created) throw new Error('Failed to create sensor tower alert')
 
+      await tx`
+        INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
+        VALUES (NULL, ${`sensor:tower${keyRow.tower_id}`}, 'sensor_tower_alert', ${String(created.id)},
+          ${sql.json({ tower_id: keyRow.tower_id, confidence, smoke_density: smoke_density ?? null, temperature: temperature ?? null })})
+      `
+      return created
+    })
+
+    realtimeBus.publish('ops', {
+      type: 'tower.alert.created',
+      id: alert.id,
+      towerId: alert.tower_id,
+      status: alert.status,
+      lat: alert.lat,
+      lon: alert.lon,
+      confidence: alert.confidence,
+      createdAt: toRealtimeTimestamp(alert.created_at),
+    })
     app.log.info({ towerId: keyRow.tower_id, confidence }, 'Получен е сигнал от сензор на кула')
     return { alert, tower: { id: keyRow.tower_id, name: keyRow.tower_name } }
   })
@@ -119,6 +127,17 @@ export default async function sensorRoutes(app: FastifyInstance) {
               ${confidence})
       RETURNING id, tower_id, lat, lon, confidence, status, created_at
     `
+
+    realtimeBus.publish('ops', {
+      type: 'tower.alert.created',
+      id: alert.id,
+      towerId: alert.tower_id,
+      status: alert.status,
+      lat: alert.lat,
+      lon: alert.lon,
+      confidence: alert.confidence,
+      createdAt: toRealtimeTimestamp(alert.created_at),
+    })
 
     return {
       message: `Симулиран сигнал от "${tower.name}"`,

@@ -35,3 +35,18 @@ export const SYSTEM_ACTOR = 'system@fireradar-bg.org'
 /** Replay кеш — TTL и максимален брой записи. */
 export const REPLAY_CACHE_TTL_MS = 30 * 60 * 1000
 export const REPLAY_CACHE_MAX_ENTRIES = 10
+
+export function getAllowedOrigins(): string[] {
+  const productionOrigins = 'https://fireradar-bg.org,https://www.fireradar-bg.org,https://admin.fireradar-bg.org'
+  const developmentOrigins = `http://localhost:5173,http://admin.localhost:5173,${productionOrigins}`
+  const origins = (process.env.ALLOWED_ORIGINS ??
+    (process.env.NODE_ENV === 'production' ? productionOrigins : developmentOrigins))
+    .split(',')
+    .map(origin => origin.trim())
+    .filter(Boolean)
+
+  if (origins.includes('*'))
+    throw new Error('ALLOWED_ORIGINS must contain explicit origins; wildcard CORS is not allowed')
+
+  return origins
+}

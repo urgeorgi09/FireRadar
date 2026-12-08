@@ -28,6 +28,7 @@ services:
     ports:
       - "127.0.0.1:${FIRERADAR_API_HOST_PORT:-13002}:3000"
     environment:
+      NODE_ENV: ${NODE_ENV:-production}
       DATABASE_URL: postgres://fireradar:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env file}@db:5432/fireradar
       JWT_SECRET: ${JWT_SECRET:?Set a strong JWT_SECRET in the root .env file}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://fireradar-bg.org,https://www.fireradar-bg.org,https://admin.fireradar-bg.org}

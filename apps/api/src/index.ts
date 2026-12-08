@@ -7,6 +7,7 @@ import jwt from '@fastify/jwt'
 import helmet from '@fastify/helmet'
 import rateLimit from '@fastify/rate-limit'
 import cookie from '@fastify/cookie'
+import websocket from '@fastify/websocket'
 import swagger from '@fastify/swagger'
 import swaggerUi from '@fastify/swagger-ui'
 import 'dotenv/config'
@@ -18,6 +19,7 @@ import towerRoutes  from './routes/towers.js'
 import droneRoutes  from './routes/drones.js'
 import adminRoutes  from './routes/admin.js'
 import sensorRoutes from './routes/sensors.js'
+import realtimeRoutes from './routes/realtime.js'
 import { generateCells }   from './jobs/generateCells.js'
 import { importFires }     from './jobs/importFires.js'
 import { updateForecasts } from './jobs/updateForecasts.js'
@@ -25,6 +27,7 @@ import { loadModel }       from './services/model.js'
 import { runMigrations } from './db/migrate.js'
 import { recoverDrones } from './jobs/recoverDrones.js'
 import { importRecentFires } from './jobs/importRecentFires.js'
+import { getAllowedOrigins } from './config.js'
 
 const jwtSecret = process.env.JWT_SECRET
 if (!jwtSecret || jwtSecret.length < 32) {
@@ -71,15 +74,7 @@ await app.register(cookie, {
 })
 
 // CORS — разрешаваме само нашия фронт-енд
-const productionOrigins = 'https://fireradar-bg.org,https://www.fireradar-bg.org,https://admin.fireradar-bg.org'
-const developmentOrigins = `http://localhost:5173,http://admin.localhost:5173,${productionOrigins}`
-const allowedOrigins = (process.env.ALLOWED_ORIGINS ??
-  (process.env.NODE_ENV === 'production' ? productionOrigins : developmentOrigins))
-  .split(',')
-  .map(origin => origin.trim())
-  .filter(Boolean)
-if (process.env.ALLOWED_ORIGINS?.split(',').some(origin => origin.trim() === '*'))
-  throw new Error('ALLOWED_ORIGINS must contain explicit origins; wildcard CORS is not allowed')
+const allowedOrigins = getAllowedOrigins()
 await app.register(cors, {
   origin: (origin, cb) => {
     if (!origin || allowedOrigins.includes(origin)) return cb(null, true)
@@ -93,6 +88,9 @@ await app.register(jwt, {
   secret: jwtSecret,
   sign: { expiresIn: '15m' },
 })
+
+await app.register(websocket, { options: { maxPayload: 4 * 1024 } })
+await app.register(realtimeRoutes, { allowedOrigins })
 
 await app.register(swagger, {
   openapi: {

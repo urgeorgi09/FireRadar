@@ -7,6 +7,7 @@ import { requireActiveUser } from '../services/authorization.js'
 import { startDroneAnimation } from './drones.js'
 import { SYSTEM_ACTOR } from '../config.js'
 import { AlertSchema } from '@fireradar/shared'
+import { realtimeBus, toRealtimeTimestamp } from '../services/realtimeBus.js'
 
 const XML_ESCAPE_MAP: Record<string, string> = {
   '<': '&lt;',
@@ -56,7 +57,10 @@ export default async function alertRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: 'CAPTCHA проверката е невалидна. Опитай отново.' })
 
     const result = await sql.begin(async tx => {
-      const [alert] = await tx<{ id: number; lat: number; lon: number; drone_recon_id: number | null }[]>`
+      const [alert] = await tx<{
+        id: number; lat: number; lon: number; drone_recon_id: number | null
+        status: string; created_at: Date | string
+      }[]>`
         INSERT INTO alerts (user_id, lat, lon, description)
         VALUES (NULL, ${body.data.lat}, ${body.data.lon}, ${body.data.description ?? null})
         RETURNING *
@@ -95,7 +99,10 @@ export default async function alertRoutes(app: FastifyInstance) {
           updated_at = NOW()
         WHERE id = ${drone.id}
       `
-      const [updatedAlert] = await tx<{ id: number; lat: number; lon: number; drone_recon_id: number }[]>`
+      const [updatedAlert] = await tx<{
+        id: number; lat: number; lon: number; drone_recon_id: number
+        status: string; created_at: Date | string
+      }[]>`
         UPDATE alerts SET drone_recon_id = ${drone.id} WHERE id = ${alert.id} RETURNING *
       `
       await tx`
@@ -106,7 +113,22 @@ export default async function alertRoutes(app: FastifyInstance) {
       if (!updatedAlert) throw new Error('Failed to link reconnaissance drone to citizen alert')
       return { alert: updatedAlert, drone }
     })
+    realtimeBus.publish('ops', {
+      type: 'alert.created',
+      id: result.alert.id,
+      status: result.alert.status,
+      lat: result.alert.lat,
+      lon: result.alert.lon,
+      createdAt: toRealtimeTimestamp(result.alert.created_at),
+    })
     if (result.drone) {
+      realtimeBus.publish('ops', {
+        type: 'drone.status.updated',
+        id: result.drone.id,
+        status: 'en_route',
+        lat: result.drone.base_lat,
+        lon: result.drone.base_lon,
+      })
       startDroneAnimation(
         result.drone.id,
         result.drone.base_lat,
@@ -241,6 +263,11 @@ export default async function alertRoutes(app: FastifyInstance) {
     })
     if (!updated.ok) return reply.status(updated.statusCode).send({ error: updated.error })
 
+    realtimeBus.publish('ops', {
+      type: 'alert.updated',
+      id: updated.alert.id,
+      status: updated.alert.status,
+    })
     return updated.alert
   })
 }

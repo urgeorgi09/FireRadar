@@ -4,6 +4,7 @@ import jwt from '@fastify/jwt'
 import rateLimit from '@fastify/rate-limit'
 import alertRoutes from './alerts.js'
 import { startDroneAnimation } from './drones.js'
+import { realtimeBus } from '../services/realtimeBus.js'
 
 const { query, begin, verifyTurnstile, boundaryInside } = vi.hoisted(() => ({
   query: vi.fn(),
@@ -40,7 +41,10 @@ describe('public alert route', () => {
     begin.mockImplementation(async (callback: (tx: (strings: TemplateStringsArray) => Promise<unknown[]>) => unknown) =>
       callback(async strings => {
         const statement = strings.join('')
-        if (statement.includes('INSERT INTO alerts')) return [{ id: 1, lat: 42.6, lon: 23.3, status: 'pending', drone_recon_id: null }]
+        if (statement.includes('INSERT INTO alerts')) return [{
+          id: 1, lat: 42.6, lon: 23.3, status: 'pending', drone_recon_id: null,
+          created_at: new Date('2026-12-01T10:00:00.000Z'),
+        }]
         if (statement.includes('FROM drones')) return []
         return []
       }),
@@ -52,6 +56,76 @@ describe('public alert route', () => {
     await app.register(cookie, { secret: 'test' })
     await app.register(alertRoutes, { prefix: '/alerts' })
     await app.ready()
+  })
+
+  it('publishes the new alert only after its transaction commits', async () => {
+    let finishCommit!: () => void
+    let transactionWorkFinished = false
+    const commitGate = new Promise<void>(resolve => { finishCommit = resolve })
+    begin.mockImplementation(async (callback: (tx: (strings: TemplateStringsArray) => Promise<unknown[]>) => unknown) => {
+      const result = await callback(async strings => {
+        if (strings.join('').includes('INSERT INTO alerts')) {
+          return [{
+            id: 19, lat: 42.6, lon: 23.3, status: 'pending', drone_recon_id: null,
+            created_at: new Date('2026-12-01T10:00:00.000Z'),
+          }]
+        }
+        return []
+      })
+      transactionWorkFinished = true
+      await commitGate
+      return result
+    })
+    const events: unknown[] = []
+    const unsubscribe = realtimeBus.subscribe('ops', event => events.push(event))
+
+    const responsePromise = app.inject({
+      method: 'POST',
+      url: '/alerts',
+      payload: { lat: 42.6, lon: 23.3, description: 'Smoke report', captchaToken: 'token' },
+    })
+    await vi.waitFor(() => expect(transactionWorkFinished).toBe(true))
+    expect(events).toHaveLength(0)
+
+    finishCommit()
+    const response = await responsePromise
+    unsubscribe()
+
+    expect(response.statusCode).toBe(200)
+    expect(events).toMatchObject([{
+      type: 'alert.created',
+      id: 19,
+      status: 'pending',
+      lat: 42.6,
+      lon: 23.3,
+    }])
+  })
+
+  it('does not publish an alert when COMMIT fails', async () => {
+    begin.mockImplementation(async (callback: (tx: (strings: TemplateStringsArray) => Promise<unknown[]>) => unknown) => {
+      await callback(async strings => {
+        if (strings.join('').includes('INSERT INTO alerts')) {
+          return [{
+            id: 20, lat: 42.6, lon: 23.3, status: 'pending', drone_recon_id: null,
+            created_at: new Date('2026-12-01T10:00:00.000Z'),
+          }]
+        }
+        return []
+      })
+      throw new Error('COMMIT failed')
+    })
+    const events: unknown[] = []
+    const unsubscribe = realtimeBus.subscribe('ops', event => events.push(event))
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/alerts',
+      payload: { lat: 42.6, lon: 23.3, description: 'Smoke report', captchaToken: 'token' },
+    })
+    unsubscribe()
+
+    expect(response.statusCode).toBe(500)
+    expect(events).toHaveLength(0)
   })
 
   it('rejects coordinates inside the bounding box but outside the country boundary', async () => {
@@ -104,11 +178,17 @@ describe('public alert route', () => {
         const statement = strings.join('')
         statements.push(statement)
         if (statement.includes('INSERT INTO alerts'))
-          return [{ id: 8, lat: 42.6, lon: 23.3, drone_recon_id: null }]
+          return [{
+            id: 8, lat: 42.6, lon: 23.3, drone_recon_id: null,
+            status: 'pending', created_at: new Date('2026-12-01T10:00:00.000Z'),
+          }]
         if (statement.includes('FROM drones'))
           return [{ id: 4, name: 'Реконс-1', base_lat: 42.65, base_lon: 23.28 }]
         if (statement.includes('UPDATE alerts'))
-          return [{ id: 8, lat: 42.6, lon: 23.3, drone_recon_id: 4 }]
+          return [{
+            id: 8, lat: 42.6, lon: 23.3, drone_recon_id: 4,
+            status: 'pending', created_at: new Date('2026-12-01T10:00:00.000Z'),
+          }]
         return []
       }),
     )

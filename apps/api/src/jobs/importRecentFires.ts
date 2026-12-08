@@ -1,6 +1,7 @@
 import sql from '../db/client.js'
 import { loadBulgariaBoundaryGeoJSON } from '../services/bulgariaBoundary.js'
 import { FIRMS_BBOX, FIRMS_NRT_PRODUCTS, BULGARIA_BBOX } from '../config.js'
+import { realtimeBus, toRealtimeTimestamp } from '../services/realtimeBus.js'
 
 const BBOX = FIRMS_BBOX
 const PRODUCTS = FIRMS_NRT_PRODUCTS
@@ -186,20 +187,42 @@ export async function importRecentFires(): Promise<number> {
   }
 
   const boundary = loadBulgariaBoundaryGeoJSON()
-  const inserted = await sql`
-    INSERT INTO fires (source_id, lat, lon, detected_at, brightness, confidence, geom)
-    SELECT r.source_id, r.lat, r.lon, r.detected_at::date, r.brightness, r.confidence,
-      ST_SetSRID(ST_MakePoint(r.lon, r.lat), 4326)
-    FROM jsonb_to_recordset(${sql.json(rows)}) AS r(
-      source_id text, lat float, lon float, detected_at text, brightness float, confidence text
+  const detections = await sql`
+    WITH inserted AS (
+      INSERT INTO fires (source_id, lat, lon, detected_at, brightness, confidence, geom)
+      SELECT r.source_id, r.lat, r.lon, r.detected_at::date, r.brightness, r.confidence,
+        ST_SetSRID(ST_MakePoint(r.lon, r.lat), 4326)
+      FROM jsonb_to_recordset(${sql.json(rows)}) AS r(
+        source_id text, lat float, lon float, detected_at text, brightness float, confidence text
+      )
+      WHERE ST_Intersects(
+        ST_SetSRID(ST_MakePoint(r.lon, r.lat), 4326),
+        ST_SetSRID(ST_GeomFromGeoJSON(${boundary}), 4326)
+      )
+      ON CONFLICT (source_id) DO NOTHING
+      RETURNING lat, lon, detected_at
+    ), by_cell AS (
+      SELECT (
+        SELECT c.id FROM cells c
+        ORDER BY c.center <-> ST_SetSRID(ST_MakePoint(i.lon, i.lat), 4326)
+        LIMIT 1
+      ) AS cell_id, i.detected_at
+      FROM inserted i
     )
-    WHERE ST_Intersects(
-      ST_SetSRID(ST_MakePoint(r.lon, r.lat), 4326),
-      ST_SetSRID(ST_GeomFromGeoJSON(${boundary}), 4326)
-    )
-    ON CONFLICT (source_id) DO NOTHING
-    RETURNING id
+    SELECT cell_id, COUNT(*)::int AS count, MAX(detected_at)::timestamptz AS detected_at
+    FROM by_cell
+    WHERE cell_id IS NOT NULL
+    GROUP BY cell_id
   `
-  console.log(`[OK] FIRMS NRT: добавени ${inserted.length} нови от ${rows.length} валидни засичания.`)
-  return inserted.length
+  const insertedCount = detections.reduce((sum, detection) => sum + detection.count, 0)
+  for (const detection of detections) {
+    realtimeBus.publish('public', {
+      type: 'firms.detections.updated',
+      cellId: detection.cell_id,
+      count: detection.count,
+      detectedAt: toRealtimeTimestamp(detection.detected_at),
+    })
+  }
+  console.log(`[OK] FIRMS NRT: добавени ${insertedCount} нови от ${rows.length} валидни засичания.`)
+  return insertedCount
 }

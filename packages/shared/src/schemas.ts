@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { AlertSubmission } from './types.js'
+import type { AlertSubmission, OpsRealtimeEvent, PublicRealtimeEvent } from './types.js'
 
 const BULGARIA_BBOX = {
   minLon: 22.36,
@@ -7,6 +7,8 @@ const BULGARIA_BBOX = {
   maxLon: 28.61,
   maxLat: 44.21,
 } as const
+
+export const RiskLevelSchema = z.enum(['very-low', 'low', 'moderate', 'high', 'extreme'])
 
 export const AlertSchema: z.ZodType<AlertSubmission> = z.object({
   lat: z.number()
@@ -42,6 +44,72 @@ export const VolunteerLocationSchema = z.object({
   lon: z.number().min(BULGARIA_BBOX.minLon).max(BULGARIA_BBOX.maxLon),
 })
 
+const PublicRealtimeEventSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('risk.cell.updated'),
+    cellId: z.number().int().positive(),
+    riskLevel: RiskLevelSchema,
+    riskScore: z.number().min(0).max(1),
+    updatedAt: z.string().datetime(),
+  }).strict(),
+  z.object({
+    type: z.literal('firms.detections.updated'),
+    cellId: z.number().int().positive(),
+    count: z.number().int().positive(),
+    detectedAt: z.string().datetime(),
+  }).strict(),
+])
+
+const OpsRealtimeEventSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('alert.created'),
+    id: z.number().int().positive(),
+    status: z.string(),
+    lat: z.number(),
+    lon: z.number(),
+    createdAt: z.string().datetime(),
+  }).strict(),
+  z.object({
+    type: z.literal('alert.updated'),
+    id: z.number().int().positive(),
+    status: z.string(),
+  }).strict(),
+  z.object({
+    type: z.literal('tower.alert.created'),
+    id: z.number().int().positive(),
+    towerId: z.number().int().positive(),
+    status: z.string(),
+    lat: z.number(),
+    lon: z.number(),
+    confidence: z.number().min(0).max(1),
+    createdAt: z.string().datetime(),
+  }).strict(),
+  z.object({
+    type: z.literal('tower.alert.updated'),
+    id: z.number().int().positive(),
+    status: z.string(),
+  }).strict(),
+  z.object({
+    type: z.literal('drone.status.updated'),
+    id: z.number().int().positive(),
+    status: z.string(),
+    lat: z.number().nullable(),
+    lon: z.number().nullable(),
+  }).strict(),
+  z.object({
+    type: z.literal('drone.position.updated'),
+    id: z.number().int().positive(),
+    lat: z.number(),
+    lon: z.number(),
+  }).strict(),
+])
+
+export const RealtimeEventSchemas = {
+  public: PublicRealtimeEventSchema,
+  ops: OpsRealtimeEventSchema,
+} as const
+
+export type { PublicRealtimeEvent, OpsRealtimeEvent }
 export type SensorAlertPayload = z.infer<typeof SensorAlertPayloadSchema>
 export type PushSubscribe = z.infer<typeof PushSubscribeSchema>
 export type VolunteerLocation = z.infer<typeof VolunteerLocationSchema>
