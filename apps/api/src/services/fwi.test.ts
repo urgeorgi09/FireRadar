@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { fwiSeries, fwiStep, fwiToRiskLevel, INITIAL_STATE } from './fwi.js'
+import { fwiSeries, fwiStep, fwiToRiskLevel, INITIAL_STATE } from '@fireradar/shared'
 
 const day = (temp: number, rh: number, wind: number, rain: number, month: number) =>
   ({ temp, rh, wind, rain, month })

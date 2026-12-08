@@ -10,7 +10,7 @@
  */
 import sql from '../db/client.js'
 import { predictRisk, type PredictInput } from '../services/model.js'
-import { fwiSeries, INITIAL_STATE, type Weather } from '../services/fwi.js'
+import { fwiSeries, INITIAL_STATE, type Weather } from '@fireradar/shared'
 import { BULGARIA_BBOX, METEO_STEP } from '../config.js'
 
 function getRepresentativePoints() {

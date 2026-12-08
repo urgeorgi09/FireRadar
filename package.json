@@ -3,8 +3,8 @@
   "private": true,
   "packageManager": "pnpm@10.13.1",
   "scripts": {
-    "dev:api": "pnpm --filter @fireradar/api dev",
-    "dev:web": "pnpm --filter @fireradar/web dev",
+    "dev:api": "pnpm --filter @fireradar/shared build && pnpm --filter @fireradar/api dev",
+    "dev:web": "pnpm --filter @fireradar/shared build && pnpm --filter @fireradar/web dev",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "lint": "pnpm --filter @fireradar/web lint"

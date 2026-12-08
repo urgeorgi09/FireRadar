@@ -5,7 +5,8 @@ import { loadBulgariaBoundaryGeoJSON } from '../services/bulgariaBoundary.js'
 import { verifyTurnstile } from '../services/turnstile.js'
 import { requireActiveUser } from '../services/authorization.js'
 import { startDroneAnimation } from './drones.js'
-import { SYSTEM_ACTOR, BULGARIA_BBOX } from '../config.js'
+import { SYSTEM_ACTOR } from '../config.js'
+import { AlertSchema } from '@fireradar/shared'
 
 const XML_ESCAPE_MAP: Record<string, string> = {
   '<': '&lt;',
@@ -18,19 +19,6 @@ const XML_ESCAPE_MAP: Record<string, string> = {
 function escapeXml(value: string): string {
   return value.replace(/[<>&'"]/g, (c) => XML_ESCAPE_MAP[c] ?? c)
 }
-
-const AlertSchema = z.object({
-  lat: z.number()
-    .min(BULGARIA_BBOX.minLat, 'Координатата е извън България (N)')
-    .max(BULGARIA_BBOX.maxLat, 'Координатата е извън България (N)'),
-  lon: z.number()
-    .min(BULGARIA_BBOX.minLon, 'Координатата е извън България (E)')
-    .max(BULGARIA_BBOX.maxLon, 'Координатата е извън България (E)'),
-  description: z.string()
-    .max(500, 'Описанието е прекалено дълго (макс. 500 знака)')
-    .optional(),
-  captchaToken: z.string().min(1, 'Потвърди CAPTCHA проверката'),
-})
 
 export default async function alertRoutes(app: FastifyInstance) {
   const boundaryGeoJSON = loadBulgariaBoundaryGeoJSON()

@@ -7,7 +7,7 @@ import { useAuth } from '../hooks/authContext'
 import { useTheme } from '../hooks/useTheme'
 import { Icon } from '../components/Icon'
 import Turnstile from '../components/Turnstile'
-import { ALERT_STATUS_LABEL, label } from '../lib/labels'
+import { ALERT_STATUS_LABEL, label, type AlertSubmission } from '@fireradar/shared'
 
 export default function AlertsPage() {
   const { role } = useAuth()
@@ -37,12 +37,15 @@ export default function AlertsPage() {
   })
 
   const submit = useMutation({
-    mutationFn: () => axios.post('/api/alerts', {
-      lat: +lat,
-      lon: +lon,
-      description: desc,
-      captchaToken,
-    }),
+    mutationFn: () => {
+      const payload: AlertSubmission = {
+        lat: +lat,
+        lon: +lon,
+        description: desc,
+        captchaToken,
+      }
+      return axios.post('/api/alerts', payload)
+    },
     onSuccess: () => {
       setLat(''); setLon(''); setDesc(''); setCaptchaToken(''); setCaptchaEpoch(epoch => epoch + 1); setSuccess(true)
       setTimeout(() => setSuccess(false), 3000)

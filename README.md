@@ -202,13 +202,17 @@ unset ADMIN_EMAIL ADMIN_PASSWORD DISPATCHER_EMAIL DISPATCHER_PASSWORD
 ## Тестове
 
 ```bash
-# API: Vitest + TypeScript build
-pnpm --filter @fireradar/api test
-pnpm --filter @fireradar/api build
+# Shared: общи типове, схеми, FWI и етикети
+pnpm --filter @fireradar/shared test
 
-# Уеб: статичен анализ и production build
+# API: Vitest (преди тестовете се компилира shared пакетът)
+pnpm --filter @fireradar/api test
+
+# Целият workspace включително shared пакетът
+pnpm -r build
+
+# Уеб: статичен анализ
 pnpm --filter @fireradar/web lint
-pnpm --filter @fireradar/web build
 
 # ML обработка (2 теста)
 python -m unittest ml.test_train

@@ -9,9 +9,10 @@
     "start": "node dist/index.js",
     "migrate": "tsx src/db/migrate.ts",
     "provision:users": "tsx src/scripts/provisionUsers.ts",
-    "test": "vitest run --config vitest.config.ts"
+    "test": "pnpm --filter @fireradar/shared build && vitest run --config vitest.config.ts"
   },
   "dependencies": {
+    "@fireradar/shared": "workspace:*",
     "@fastify/cookie": "^11.1.5",
     "@fastify/cors": "^11.4.1",
     "@fastify/csrf-protection": "^7.1.0",

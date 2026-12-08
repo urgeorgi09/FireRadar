@@ -27,7 +27,7 @@ import type { FastifyInstance } from 'fastify'
 import sql from '../db/client.js'
 import { predictRisk } from '../services/model.js'
 import { fetchOpenMeteoArchive } from '../services/openMeteo.js'
-import { fwiSeries, INITIAL_STATE, fwiToRiskLevel, type Weather } from '../services/fwi.js'
+import { fwiSeries, INITIAL_STATE, fwiToRiskLevel, type Weather } from '@fireradar/shared'
 import { loadBulgariaBoundaryGeoJSON } from '../services/bulgariaBoundary.js'
 import {
   BULGARIA_BBOX,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fwiStep, INITIAL_STATE } from './fwi.js'
+import { fwiStep, INITIAL_STATE } from '@fireradar/shared'
 import { classifyModelRiskLevel, predictRisk } from './model.js'
 
 describe('predictRisk', () => {

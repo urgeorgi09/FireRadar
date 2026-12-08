@@ -9,7 +9,7 @@ import {
   fwiStep, fwiToRiskLevel, fwiToExplanation,
   INITIAL_STATE,
   type Weather, type FwiState, type FwiResult
-} from './fwi.js'
+} from '@fireradar/shared'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const MODEL_ROOT = existsSync('/app/ml/fire_risk.onnx')

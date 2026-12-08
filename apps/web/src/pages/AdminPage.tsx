@@ -4,7 +4,7 @@ import axios from 'axios'
 import { useAuth } from '../hooks/authContext'
 import { Icon } from '../components/Icon'
 import type { IconName } from '../components/iconPaths'
-import { AUDIT_ACTION_LABEL, ROLE_LABEL, label } from '../lib/labels'
+import { AUDIT_ACTION_LABEL, ROLE_LABEL, label } from '@fireradar/shared'
 
 const ROLE_BG: Record<string, string> = ROLE_LABEL
 
