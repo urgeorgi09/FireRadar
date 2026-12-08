@@ -7,6 +7,11 @@ const CITIZEN_ALERT_DRONE_MIGRATION = '002_citizen_alert_drone'
 const CITIZEN_ALERT_TANKER_MIGRATION = '003_citizen_alert_tanker'
 const CITIZEN_ALERT_EXTINGUISHED_MIGRATION = '004_citizen_alert_extinguished'
 const TOWER_ALERT_SENSOR_DATA_MIGRATION = '005_tower_alert_sensor_data'
+const VOLUNTEER_PROFILES_MIGRATION = '006_volunteer_profiles'
+const PUSH_SUBSCRIPTIONS_MIGRATION = '007_push_subscriptions'
+const VOLUNTEER_MISSIONS_MIGRATION = '008_volunteer_missions'
+const AIRSPACE_DRONE_MISSIONS_MIGRATION = '009_airspace_drone_missions'
+const TOWER_TELEMETRY_MIGRATION = '010_tower_telemetry'
 
 export async function runMigrations(database: Sql = sql) {
   await database.begin(async tx => {
@@ -122,6 +127,195 @@ export async function runMigrations(database: Sql = sql) {
       await tx`ALTER TABLE tower_alerts ADD COLUMN IF NOT EXISTS temperature FLOAT`
       await tx`INSERT INTO schema_migrations (version) VALUES (${TOWER_ALERT_SENSOR_DATA_MIGRATION})`
     }
+  })
+
+  await database.begin(async tx => {
+    const [migration] = await tx<{ version: string }[]>`
+      SELECT version FROM schema_migrations WHERE version = ${VOLUNTEER_PROFILES_MIGRATION}
+    `
+    if (migration) return
+
+    await tx`
+      DO $migration$
+      DECLARE
+        role_attnum SMALLINT;
+        role_check RECORD;
+      BEGIN
+        SELECT attnum INTO role_attnum
+        FROM pg_attribute
+        WHERE attrelid = 'users'::regclass
+          AND attname = 'role'
+          AND NOT attisdropped;
+
+        FOR role_check IN
+          SELECT conname
+          FROM pg_constraint
+          WHERE conrelid = 'users'::regclass
+            AND contype = 'c'
+            AND role_attnum = ANY(conkey)
+        LOOP
+          EXECUTE format('ALTER TABLE users DROP CONSTRAINT %I', role_check.conname);
+        END LOOP;
+
+        ALTER TABLE users
+          ADD CONSTRAINT users_role_check
+          CHECK (role IN ('admin', 'dispatcher', 'observer', 'volunteer', 'pilot', 'citizen'));
+      END
+      $migration$;
+    `
+    await tx`
+      CREATE TABLE IF NOT EXISTS volunteer_profiles (
+        user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        formation_name TEXT,
+        zzb_certificate_no TEXT,
+        equipment_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        is_verified BOOLEAN NOT NULL DEFAULT false,
+        verified_by INT REFERENCES users(id),
+        verified_at TIMESTAMPTZ
+      )
+    `
+    await tx`
+      CREATE TABLE IF NOT EXISTS drone_operators (
+        user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        gva_operator_id TEXT,
+        pilot_license_cat TEXT,
+        license_expires_at TIMESTAMPTZ,
+        is_verified BOOLEAN NOT NULL DEFAULT false
+      )
+    `
+    await tx`INSERT INTO schema_migrations (version) VALUES (${VOLUNTEER_PROFILES_MIGRATION})`
+  })
+
+  await database.begin(async tx => {
+    const [migration] = await tx<{ version: string }[]>`
+      SELECT version FROM schema_migrations WHERE version = ${PUSH_SUBSCRIPTIONS_MIGRATION}
+    `
+    if (migration) return
+
+    await tx`
+      CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id SERIAL PRIMARY KEY,
+        expo_push_token TEXT NOT NULL UNIQUE,
+        user_id INT REFERENCES users(id) ON DELETE SET NULL,
+        device_platform TEXT NOT NULL CHECK (device_platform IN ('ios', 'android')),
+        home_geom geometry(Point, 4326),
+        radius_km DOUBLE PRECISION NOT NULL CHECK (radius_km > 0 AND radius_km <= 250),
+        min_risk_class TEXT,
+        is_active BOOLEAN NOT NULL DEFAULT true,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `
+    await tx`CREATE INDEX IF NOT EXISTS push_subscriptions_home_geom_idx ON push_subscriptions USING GIST(home_geom)`
+    await tx`ALTER TABLE alerts ADD COLUMN IF NOT EXISTS photo_url TEXT`
+    await tx`
+      ALTER TABLE alerts
+      ADD COLUMN IF NOT EXISTS camera_heading_deg DOUBLE PRECISION
+        CHECK (camera_heading_deg >= 0 AND camera_heading_deg <= 360)
+    `
+    await tx`ALTER TABLE alerts ADD COLUMN IF NOT EXISTS client_idempotency_key UUID UNIQUE`
+    await tx`INSERT INTO schema_migrations (version) VALUES (${PUSH_SUBSCRIPTIONS_MIGRATION})`
+  })
+
+  await database.begin(async tx => {
+    const [migration] = await tx<{ version: string }[]>`
+      SELECT version FROM schema_migrations WHERE version = ${VOLUNTEER_MISSIONS_MIGRATION}
+    `
+    if (migration) return
+
+    await tx`
+      CREATE TABLE IF NOT EXISTS volunteer_locations (
+        user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        geom geometry(Point, 4326) NOT NULL,
+        accuracy_m DOUBLE PRECISION,
+        battery_pct DOUBLE PRECISION,
+        is_on_duty BOOLEAN NOT NULL DEFAULT false,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `
+    await tx`CREATE INDEX IF NOT EXISTS volunteer_locations_geom_idx ON volunteer_locations USING GIST(geom)`
+    await tx`
+      CREATE TABLE IF NOT EXISTS volunteer_missions (
+        id SERIAL PRIMARY KEY,
+        alert_id INT NOT NULL REFERENCES alerts(id),
+        assigned_to INT NOT NULL REFERENCES users(id),
+        status TEXT NOT NULL DEFAULT 'assigned'
+          CHECK (status IN ('assigned', 'en_route', 'on_scene', 'completed', 'aborted')),
+        accepted_at TIMESTAMPTZ,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `
+    await tx`INSERT INTO schema_migrations (version) VALUES (${VOLUNTEER_MISSIONS_MIGRATION})`
+  })
+
+  await database.begin(async tx => {
+    const [migration] = await tx<{ version: string }[]>`
+      SELECT version FROM schema_migrations WHERE version = ${AIRSPACE_DRONE_MISSIONS_MIGRATION}
+    `
+    if (migration) return
+
+    await tx`
+      CREATE TABLE IF NOT EXISTS airspace_zones (
+        id SERIAL PRIMARY KEY,
+        zone_type TEXT NOT NULL CHECK (zone_type IN ('restricted', 'prohibited', 'danger', 'no_fly')),
+        name TEXT NOT NULL,
+        geom geometry(MultiPolygon, 4326) NOT NULL,
+        valid_from TIMESTAMPTZ,
+        valid_until TIMESTAMPTZ,
+        is_active BOOLEAN NOT NULL DEFAULT true
+      )
+    `
+    await tx`CREATE INDEX IF NOT EXISTS airspace_zones_geom_idx ON airspace_zones USING GIST(geom)`
+    await tx`ALTER TABLE drones ADD COLUMN IF NOT EXISTS gva_registration_no TEXT`
+    await tx`ALTER TABLE drones ADD COLUMN IF NOT EXISTS sysid INTEGER`
+    await tx`ALTER TABLE drones ADD COLUMN IF NOT EXISTS is_simulated BOOLEAN NOT NULL DEFAULT true`
+    await tx`ALTER TABLE drones ADD COLUMN IF NOT EXISTS tank_capacity_ml INTEGER`
+    await tx`ALTER TABLE drones ADD COLUMN IF NOT EXISTS battery_pct DOUBLE PRECISION`
+    await tx`ALTER TABLE drones ADD COLUMN IF NOT EXISTS last_heartbeat_at TIMESTAMPTZ`
+    await tx`
+      CREATE TABLE IF NOT EXISTS drone_missions (
+        id SERIAL PRIMARY KEY,
+        drone_id INT NOT NULL REFERENCES drones(id),
+        alert_id INT REFERENCES alerts(id),
+        status TEXT NOT NULL DEFAULT 'queued'
+          CHECK (status IN (
+            'queued', 'dispatched', 'en_route', 'on_station', 'returning',
+            'completed', 'aborted_override', 'failed'
+          )),
+        override_by INT REFERENCES users(id),
+        override_reason TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `
+    await tx`
+      CREATE INDEX IF NOT EXISTS drone_missions_active_idx
+      ON drone_missions (drone_id, updated_at DESC)
+      WHERE status IN ('queued', 'dispatched', 'en_route', 'on_station', 'returning')
+    `
+    await tx`INSERT INTO schema_migrations (version) VALUES (${AIRSPACE_DRONE_MISSIONS_MIGRATION})`
+  })
+
+  await database.begin(async tx => {
+    const [migration] = await tx<{ version: string }[]>`
+      SELECT version FROM schema_migrations WHERE version = ${TOWER_TELEMETRY_MIGRATION}
+    `
+    if (migration) return
+
+    await tx`
+      CREATE TABLE IF NOT EXISTS tower_telemetry (
+        id SERIAL PRIMARY KEY,
+        tower_id INT NOT NULL REFERENCES watch_towers(id) ON DELETE CASCADE,
+        recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        payload JSONB NOT NULL DEFAULT '{}'::jsonb
+      )
+    `
+    await tx`
+      CREATE INDEX IF NOT EXISTS tower_telemetry_tower_recorded_idx
+      ON tower_telemetry (tower_id, recorded_at DESC)
+    `
+    await tx`ALTER TABLE watch_towers ADD COLUMN IF NOT EXISTS hardware_eui TEXT`
+    await tx`ALTER TABLE watch_towers ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ`
+    await tx`INSERT INTO schema_migrations (version) VALUES (${TOWER_TELEMETRY_MIGRATION})`
   })
 }
 
