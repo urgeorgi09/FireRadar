@@ -1,6 +1,12 @@
 {
-  "dependencies": {
-    "@fastify/cookie": "^9.4.0",
-    "@fastify/csrf-protection": "^7.1.0"
+  "name": "fireradar",
+  "private": true,
+  "packageManager": "pnpm@10.13.1",
+  "scripts": {
+    "dev:api": "pnpm --filter api dev",
+    "dev:web": "pnpm --filter web dev",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "lint": "pnpm --filter web lint"
   }
 }
