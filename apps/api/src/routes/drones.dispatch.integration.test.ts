@@ -4,10 +4,17 @@ import jwt from '@fastify/jwt'
 import cookie from '@fastify/cookie'
 import postgres, { type Sql, type TransactionSql } from 'postgres'
 
-const { query, begin, json } = vi.hoisted(() => ({
+const { query, begin, json, auth } = vi.hoisted(() => ({
   query: vi.fn(),
   begin: vi.fn(),
   json: vi.fn(),
+  auth: {
+    id: 1,
+    email: 'dispatch@example.test',
+    role: 'dispatcher',
+    active: true,
+    operator: null as { is_verified: boolean; license_expires_at: Date | null } | null,
+  },
 }))
 vi.mock('../db/client.js', () => ({
   default: Object.assign(query, { begin, json }),
@@ -116,7 +123,16 @@ beforeAll(async () => {
   for (const statement of tableStatements)
     await admin.unsafe(statement)
   database = postgres(databaseUrl!, { max: 10 })
-  query.mockResolvedValue([{ id: 1, email: 'dispatch@example.test', role: 'dispatcher', active: true }])
+  query.mockImplementation(async (strings: TemplateStringsArray) => {
+    const statement = strings.join(' ')
+    if (statement.includes('FROM drone_operators')) {
+      const licenseValid = auth.operator?.license_expires_at !== null
+        && auth.operator?.license_expires_at !== undefined
+        && auth.operator.license_expires_at.getTime() > Date.now()
+      return auth.operator?.is_verified && licenseValid ? [auth.operator] : []
+    }
+    return [{ id: auth.id, email: auth.email, role: auth.role, active: auth.active }]
+  })
   begin.mockImplementation(async (callback: (tx: TransactionSql) => Promise<unknown>) =>
     database!.begin(async tx => {
       await tx.unsafe(`SET LOCAL search_path TO "${schema}", public`)
@@ -134,6 +150,11 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   if (!database || !admin || !app) return
+  auth.id = 1
+  auth.email = 'dispatch@example.test'
+  auth.role = 'dispatcher'
+  auth.active = true
+  auth.operator = null
   await admin.unsafe('TRUNCATE drone_missions, audit_log, drones, alerts, tower_alerts, airspace_zones RESTART IDENTITY CASCADE')
   bridgeState.abortAcknowledged = true
   bridgeState.abortCalls = 0
@@ -185,6 +206,94 @@ describe('drone dispatch with PostgreSQL', () => {
     expect(responses.filter(response => response.statusCode === 200)).toHaveLength(2)
     expect(responses.filter(response => response.statusCode === 409)).toHaveLength(3)
     expect(counts).toEqual({ missions: 2, active_drones: 2 })
+  })
+
+  dispatchTest('allows dispatcher dispatch without a drone_operators record', async () => {
+    if (!database || !app) throw new Error('PostgreSQL test connection is unavailable')
+    auth.operator = null
+    const token = app.jwt.sign({ id: 1, role: 'dispatcher', email: 'dispatch@example.test' })
+    const response = await app.inject({
+      method: 'POST',
+      url: '/drones/dispatch/recon',
+      headers: { authorization: `Bearer ${token}`, 'x-csrf-token': 'test-csrf-value' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf-value' },
+      payload: { tower_alert_id: 1 },
+    })
+
+    expect(response.statusCode).toBe(200)
+  })
+
+  dispatchTest('rejects a pilot without a drone_operators record', async () => {
+    if (!app) throw new Error('Fastify test app is unavailable')
+    auth.role = 'pilot'
+    auth.operator = null
+    const token = app.jwt.sign({ id: 1, role: 'pilot', email: 'dispatch@example.test' })
+    const response = await app.inject({
+      method: 'POST',
+      url: '/drones/dispatch/recon',
+      headers: { authorization: `Bearer ${token}`, 'x-csrf-token': 'test-csrf-value' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf-value' },
+      payload: { tower_alert_id: 1 },
+    })
+
+    expect(response.statusCode).toBe(403)
+  })
+
+  dispatchTest('rejects a pilot with an expired drone license', async () => {
+    if (!app) throw new Error('Fastify test app is unavailable')
+    auth.role = 'pilot'
+    auth.operator = { is_verified: true, license_expires_at: new Date(Date.now() - 60_000) }
+    const token = app.jwt.sign({ id: 1, role: 'pilot', email: 'dispatch@example.test' })
+    const response = await app.inject({
+      method: 'POST',
+      url: '/drones/dispatch/recon',
+      headers: { authorization: `Bearer ${token}`, 'x-csrf-token': 'test-csrf-value' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf-value' },
+      payload: { tower_alert_id: 1 },
+    })
+
+    expect(response.statusCode).toBe(403)
+  })
+
+  dispatchTest('allows a verified pilot with a current license to dispatch', async () => {
+    if (!app) throw new Error('Fastify test app is unavailable')
+    auth.role = 'pilot'
+    auth.operator = { is_verified: true, license_expires_at: new Date(Date.now() + 60_000) }
+    const token = app.jwt.sign({ id: 1, role: 'pilot', email: 'dispatch@example.test' })
+    const response = await app.inject({
+      method: 'POST',
+      url: '/drones/dispatch/recon',
+      headers: { authorization: `Bearer ${token}`, 'x-csrf-token': 'test-csrf-value' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf-value' },
+      payload: { tower_alert_id: 1 },
+    })
+
+    expect(response.statusCode).toBe(200)
+  })
+
+  dispatchTest('allows a pilot abort without a verified drone license', async () => {
+    if (!database || !admin || !app) throw new Error('PostgreSQL test connection is unavailable')
+    auth.role = 'pilot'
+    auth.operator = null
+    await admin`
+      UPDATE drones SET status = 'en_route', is_simulated = true, tower_alert_id = 1
+      WHERE id = 1
+    `
+    const [mission] = await admin<{ id: number }[]>`
+      INSERT INTO drone_missions (drone_id, tower_alert_id, status)
+      VALUES (1, 1, 'en_route')
+      RETURNING id
+    `
+    const token = app.jwt.sign({ id: 1, role: 'pilot', email: 'dispatch@example.test' })
+    const response = await app.inject({
+      method: 'POST',
+      url: `/drones/missions/${mission.id}/abort`,
+      headers: { authorization: `Bearer ${token}`, 'x-csrf-token': 'test-csrf-value' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf-value' },
+      payload: { reason: 'Safety override requested' },
+    })
+
+    expect(response.statusCode).toBe(200)
   })
 
   dispatchTest('an expired NOTAM does not prevent dispatch', async () => {

@@ -51,6 +51,23 @@ export function requireActiveUser(allowedRoles: readonly UserRole[], opts?: { sk
   }
 }
 
+export async function requireVerifiedDronePilot(req: FastifyRequest, reply: FastifyReply) {
+  const user = req.user as { id: number; role: string } | undefined
+  if (user?.role !== 'pilot') return
+
+  const [operator] = await sql`
+    SELECT user_id
+    FROM drone_operators
+    WHERE user_id = ${user.id}
+      AND is_verified = true
+      AND license_expires_at > NOW()
+  `
+  if (!operator)
+    return reply.status(403).send({
+      error: 'Достъпът на пилот е ограничен до верифициран профил с действащ лиценз; техническо ограничение; изисква ръчна правна проверка.',
+    })
+}
+
 /**
  * Извлича access JWT от хедъра или бисквитката.
  * Поддържа и стария Bearer формат за обратна съвместимост с тестовете.

@@ -15,6 +15,7 @@ import riskRoutes   from './routes/risk.js'
 import alertRoutes  from './routes/alerts.js'
 import towerRoutes  from './routes/towers.js'
 import droneRoutes  from './routes/drones.js'
+import volunteerRoutes from './routes/volunteers.js'
 import adminRoutes  from './routes/admin.js'
 import sensorRoutes from './routes/sensors.js'
 import realtimeRoutes from './routes/realtime.js'
@@ -98,6 +99,7 @@ await app.register(riskRoutes,   { prefix: '/risk' })
 await app.register(alertRoutes,  { prefix: '/alerts' })
 await app.register(towerRoutes,  { prefix: '/towers' })
 await app.register(droneRoutes,  { prefix: '/drones' })
+await app.register(volunteerRoutes, { prefix: '/volunteers' })
 await app.register(adminRoutes,  { prefix: '/admin' })
 await app.register(sensorRoutes, { prefix: '/sensors' })
 

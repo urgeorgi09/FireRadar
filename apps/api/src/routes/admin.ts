@@ -75,6 +75,78 @@ export default async function adminRoutes(app: FastifyInstance) {
     return updated
   })
 
+  app.patch('/verify/volunteers/:userId', async (req, reply) => {
+    const params = z.object({ userId: z.coerce.number().int().positive() }).safeParse(req.params)
+    const body = z.object({ is_verified: z.boolean() }).safeParse(req.body)
+    if (!params.success || !body.success)
+      return reply.status(400).send({ error: 'Невалидни данни за верификация' })
+
+    const actor = req.user as { id: number; email: string }
+    const result = await sql.begin(async tx => {
+      const [updated] = await tx`
+        UPDATE volunteer_profiles AS profile
+        SET is_verified = ${body.data.is_verified},
+            verified_by = CASE WHEN ${body.data.is_verified} THEN ${actor.id} ELSE NULL END,
+            verified_at = CASE WHEN ${body.data.is_verified} THEN NOW() ELSE NULL END
+        FROM users AS target
+        WHERE profile.user_id = target.id
+          AND target.id = ${params.data.userId}
+          AND target.role = 'volunteer'
+        RETURNING profile.user_id, profile.is_verified
+      `
+      if (!updated)
+        return { ok: false as const, error: 'Верифициран volunteer профил не е намерен' }
+      await tx`
+        INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
+        VALUES (
+          ${actor.id},
+          ${actor.email},
+          ${body.data.is_verified ? 'verify_volunteer' : 'revoke_volunteer_verification'},
+          ${params.data.userId},
+          ${sql.json({ is_verified: body.data.is_verified })}
+        )
+      `
+      return { ok: true as const, profile: updated }
+    })
+    if (!result.ok) return reply.status(404).send({ error: result.error })
+    return result.profile
+  })
+
+  app.patch('/verify/drone-operators/:userId', async (req, reply) => {
+    const params = z.object({ userId: z.coerce.number().int().positive() }).safeParse(req.params)
+    const body = z.object({ is_verified: z.boolean() }).safeParse(req.body)
+    if (!params.success || !body.success)
+      return reply.status(400).send({ error: 'Невалидни данни за верификация' })
+
+    const actor = req.user as { id: number; email: string }
+    const result = await sql.begin(async tx => {
+      const [updated] = await tx`
+        UPDATE drone_operators AS operator
+        SET is_verified = ${body.data.is_verified}
+        FROM users AS target
+        WHERE operator.user_id = target.id
+          AND target.id = ${params.data.userId}
+          AND target.role = 'pilot'
+        RETURNING operator.user_id, operator.is_verified
+      `
+      if (!updated)
+        return { ok: false as const, error: 'Профил на drone operator не е намерен' }
+      await tx`
+        INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
+        VALUES (
+          ${actor.id},
+          ${actor.email},
+          ${body.data.is_verified ? 'verify_drone_operator' : 'revoke_drone_operator_verification'},
+          ${params.data.userId},
+          ${sql.json({ is_verified: body.data.is_verified })}
+        )
+      `
+      return { ok: true as const, profile: updated }
+    })
+    if (!result.ok) return reply.status(404).send({ error: result.error })
+    return result.profile
+  })
+
   // ── Audit log ────────────────────────────────────────────────────────────
 
   app.get('/audit', async (req) => {

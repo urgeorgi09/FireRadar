@@ -10,7 +10,7 @@ import type { FastifyInstance } from 'fastify'
 import type { TransactionSql } from 'postgres'
 import { z } from 'zod'
 import sql from '../db/client.js'
-import { requireActiveUser } from '../services/authorization.js'
+import { requireActiveUser, requireVerifiedDronePilot } from '../services/authorization.js'
 import {
   assertTransition,
   DroneTransitionError,
@@ -78,13 +78,25 @@ function publishDroneStatus(id: number, status: string, lat: number | null, lon:
 
 export default async function droneRoutes(app: FastifyInstance, options: DroneRouteOptions = {}) {
   const bridge = options.bridgeClient ?? defaultBridgeClient
-  app.addHook('preHandler', (req, reply) => {
+  app.addHook('preHandler', async (req, reply) => {
     const isAbortRoute = req.routeOptions.url?.endsWith('/missions/:id/abort')
       || /(?:^|\/)missions\/[^/?]+\/abort(?:\?|$)/.test(req.url)
+    const routeUrl = req.routeOptions.url ?? ''
+    const isManualControlRoute = !isAbortRoute && (
+      routeUrl.endsWith('/dispatch/recon')
+      || routeUrl.endsWith('/dispatch/citizen-alert')
+      || routeUrl.endsWith('/dispatch/citizen-alert/tanker')
+      || routeUrl.endsWith('/dispatch/tanker')
+      || routeUrl.endsWith('/:id/status')
+    )
     const roles = isAbortRoute
       ? ['dispatcher', 'admin', 'pilot'] as const
-      : ['dispatcher', 'admin'] as const
-    return requireActiveUser(roles)(req, reply)
+      : isManualControlRoute
+        ? ['dispatcher', 'admin', 'pilot'] as const
+        : ['dispatcher', 'admin'] as const
+    await requireActiveUser(roles)(req, reply)
+    if (!reply.sent && isManualControlRoute)
+      await requireVerifiedDronePilot(req, reply)
   })
 
   app.post('/missions/:id/abort', async (req, reply) => {

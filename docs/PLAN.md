@@ -75,6 +75,13 @@ changes are represented in the versioned migration history.
 - Verified the role CHECK accepts the expanded role set and that invalid camera heading, push radius, and mission statuses are rejected.
 - API TypeScript build and the migration integration test passed.
 
+## Stage 2d-2b — Operational authorization and verification
+
+- Volunteer location and mission changes require an active, verified volunteer; mission ownership, country-boundary coordinates, rate limits, and allowed status transitions are enforced by the API. Volunteer locations are not published to the public WebSocket channel.
+- Pilot manual drone commands require a verified operator profile and an unexpired license. Dispatcher/admin dispatch and abort behavior remain independent of operator records; abort remains available to dispatcher, admin, and pilot.
+- Admin verification and revocation update the profile and audit log atomically.
+- These are technical access controls only; they do not assert legal compliance. Manual legal review is required.
+
 ## Dependency versions after `pnpm import`
 
 The six requested package versions match their app `package-lock.json` versions:
