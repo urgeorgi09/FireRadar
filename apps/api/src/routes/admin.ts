@@ -6,9 +6,30 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import sql from '../db/client.js'
 import { requireActiveUser } from '../services/authorization.js'
+import { loadBulgariaBoundaryGeoJSON } from '../services/bulgariaBoundary.js'
 
 const RoleSchema   = z.object({ role: z.enum(['citizen', 'dispatcher', 'admin']) })
 const StatusSchema = z.object({ active: z.boolean() })
+const AirspaceSchema = z.object({
+  name: z.string().trim().min(3).max(120),
+  geometry: z.object({
+    type: z.literal('Polygon'),
+    coordinates: z.array(
+      z.array(z.tuple([z.number(), z.number()])).min(4),
+    ).min(1),
+  }).superRefine((geometry, context) => {
+    geometry.coordinates.forEach((ring, index) => {
+      const first = ring[0]
+      const last = ring[ring.length - 1]
+      if (first[0] !== last[0] || first[1] !== last[1])
+        context.addIssue({ code: z.ZodIssueCode.custom, path: ['coordinates', index], message: 'Контурът трябва да е затворен' })
+    })
+  }),
+  valid_until: z.string().datetime(),
+}).superRefine((zone, context) => {
+  if (Date.parse(zone.valid_until) <= Date.now())
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['valid_until'], message: 'Крайният срок трябва да е в бъдещето' })
+})
 
 export default async function adminRoutes(app: FastifyInstance) {
   // Един hook за целия plugin — проверява JWT и admin роля
@@ -145,6 +166,44 @@ export default async function adminRoutes(app: FastifyInstance) {
     })
     if (!result.ok) return reply.status(404).send({ error: result.error })
     return result.profile
+  })
+
+  app.post('/airspace', async (req, reply) => {
+    const body = AirspaceSchema.safeParse(req.body)
+    if (!body.success)
+      return reply.status(400).send({ error: 'Невалидно име, контур или срок на NOTAM зоната' })
+
+    const actor = req.user as { id: number; email: string }
+    const geometry = JSON.stringify(body.data.geometry)
+    const boundary = loadBulgariaBoundaryGeoJSON()
+    const result = await sql.begin(async tx => {
+      const [zone] = await tx`
+        WITH drawn AS (
+          SELECT ST_SetSRID(ST_GeomFromGeoJSON(${geometry}), 4326) AS geom
+        )
+        INSERT INTO airspace_zones (zone_type, name, geom, valid_from, valid_until, is_active)
+        SELECT 'NOTAM_ACTIVE', ${body.data.name}, ST_Multi(drawn.geom), NOW(),
+          ${body.data.valid_until}::timestamptz, true
+        FROM drawn
+        WHERE ST_IsValid(drawn.geom)
+          AND ST_Covers(ST_SetSRID(ST_GeomFromGeoJSON(${boundary}), 4326), drawn.geom)
+        RETURNING id, zone_type, name, ST_AsGeoJSON(geom)::json AS geometry,
+          valid_from, valid_until, is_active
+      `
+      if (!zone) return null
+
+      await tx`
+        INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
+        VALUES (
+          ${actor.id}, ${actor.email}, 'airspace_notam_created', ${String(zone.id)},
+          ${sql.json({ name: zone.name, zone_type: zone.zone_type, valid_until: zone.valid_until })}
+        )
+      `
+      return zone
+    })
+    if (!result)
+      return reply.status(400).send({ error: 'Контурът трябва да е валиден и изцяло в България' })
+    return reply.status(201).send(result)
   })
 
   // ── Audit log ────────────────────────────────────────────────────────────

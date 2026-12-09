@@ -27,6 +27,31 @@ export default async function towerRoutes(app: FastifyInstance) {
     `
   })
 
+  app.get('/telemetry', async () => {
+    const readings = await sql`
+      SELECT DISTINCT ON (telemetry.tower_id)
+        telemetry.tower_id, tower.name,
+        ST_AsGeoJSON(tower.geom)::json AS geometry,
+        telemetry.recorded_at, telemetry.payload
+      FROM tower_telemetry telemetry
+      JOIN watch_towers tower ON tower.id = telemetry.tower_id
+      ORDER BY telemetry.tower_id, telemetry.recorded_at DESC, telemetry.id DESC
+    `
+    return {
+      type: 'FeatureCollection',
+      features: readings.map(reading => ({
+        type: 'Feature',
+        geometry: reading.geometry,
+        properties: {
+          tower_id: reading.tower_id,
+          name: reading.name,
+          recorded_at: reading.recorded_at,
+          payload: reading.payload,
+        },
+      })),
+    }
+  })
+
   // Сигнал от кула (само dispatcher/admin)
   app.post('/:id/alert', async (req, reply) => {
     const user = req.user as { id: number; email: string }

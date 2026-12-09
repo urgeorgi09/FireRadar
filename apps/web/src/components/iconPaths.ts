@@ -1,6 +1,7 @@
 export type IconName =
   | 'alert'
   | 'arrow-return'
+  | 'layers'
   | 'chart'
   | 'check'
   | 'drone'
@@ -27,6 +28,7 @@ export type IconName =
 export const ICON_PATHS: Record<IconName, string[]> = {
   alert: ['M12 3 2.8 20h18.4L12 3Z', 'M12 9v4', 'M12 17h.01'],
   'arrow-return': ['M9 14 4 9l5-5', 'M4 9h10a6 6 0 0 1 0 12h-2'],
+  layers: ['M12 2 2 7l10 5 10-5-10-5Z', 'M2 17l10 5 10-5', 'M2 12l10 5 10-5'],
   chart: ['M4 19V5', 'M4 19h17', 'M8 16v-4', 'M13 16V8', 'M18 16V5'],
   check: ['m5 12 4 4L19 6'],
   drone: ['M9 10h6v5H9z', 'M5 6 9 10', 'm19 6-4 4', 'm5 19 4-4', 'm19 19-4-4', 'M2 4h3v3H2z', 'M19 4h3v3h-3z', 'M2 17h3v3H2z', 'M19 17h3v3h-3z'],

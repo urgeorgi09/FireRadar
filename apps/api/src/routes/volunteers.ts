@@ -38,6 +38,34 @@ async function requireVerifiedVolunteer(req: FastifyRequest, reply: FastifyReply
 export default async function volunteerRoutes(app: FastifyInstance) {
   const boundary = loadBulgariaBoundaryGeoJSON()
 
+  app.get('/on-duty-locations', {
+    preHandler: requireActiveUser(['dispatcher', 'admin']),
+  }, async () => {
+    const volunteers = await sql`
+      SELECT location.user_id,
+        ST_AsGeoJSON(location.geom)::json AS geometry,
+        location.accuracy_m, location.battery_pct, location.updated_at
+      FROM volunteer_locations location
+      JOIN users ON users.id = location.user_id
+      WHERE users.active AND location.is_on_duty
+      ORDER BY location.updated_at DESC
+    `
+    return {
+      type: 'FeatureCollection',
+      features: volunteers.map(volunteer => ({
+        type: 'Feature',
+        geometry: volunteer.geometry,
+        properties: {
+          user_id: volunteer.user_id,
+          accuracy_m: volunteer.accuracy_m,
+          battery_pct: volunteer.battery_pct,
+          updated_at: volunteer.updated_at,
+          is_on_duty: true,
+        },
+      })),
+    }
+  })
+
   app.post('/location', {
     preHandler: requireVerifiedVolunteer,
     config: { rateLimit: { max: 10, timeWindow: '1 minute' } },

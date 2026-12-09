@@ -306,11 +306,50 @@ export default async function droneRoutes(app: FastifyInstance, options: DroneRo
         d.*,
         ST_AsGeoJSON(d.base_geom)::json       AS base_geom,
         ST_AsGeoJSON(d.current_geom)::json    AS current_geom,
-        ST_AsGeoJSON(d.mission_polygon)::json AS mission_polygon
+        ST_AsGeoJSON(d.mission_polygon)::json AS mission_polygon,
+        mission.active_mission_id
       FROM drones d
+      LEFT JOIN LATERAL (
+        SELECT id AS active_mission_id
+        FROM drone_missions
+        WHERE drone_id = d.id
+          AND status IN ('queued', 'dispatched', 'en_route', 'on_station', 'returning')
+        ORDER BY updated_at DESC, id DESC
+        LIMIT 1
+      ) mission ON true
       ORDER BY d.type, d.id
     `
   })
+
+  app.get('/airspace-zones', async () => {
+    const zones = await sql`
+      SELECT id, zone_type, name, ST_AsGeoJSON(geom)::json AS geometry,
+        valid_from, valid_until
+      FROM airspace_zones
+      WHERE is_active AND (valid_until IS NULL OR valid_until > NOW())
+      ORDER BY id
+    `
+    return {
+      type: 'FeatureCollection',
+      features: zones.map(zone => ({
+        type: 'Feature',
+        geometry: zone.geometry,
+        properties: {
+          id: zone.id,
+          zone_type: zone.zone_type,
+          name: zone.name,
+          valid_from: zone.valid_from,
+          valid_until: zone.valid_until,
+        },
+      })),
+    }
+  })
+
+  app.get('/voronoi-sectors', async () => ({
+    type: 'FeatureCollection',
+    features: [],
+    calculation_status: 'pending_phase_4',
+  }))
 
   // ── POST /dispatch/recon ─────────────────────────────────────────────────
   //

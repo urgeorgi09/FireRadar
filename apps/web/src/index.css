@@ -421,3 +421,39 @@ body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--t
   .ops-map  { height: 50vh; }
   .ops-panel { width: 100%; border-left: none; border-top: 1px solid var(--border); }
 }
+
+/* Abort / NOTAM buttons */
+.btn-abort  { background: var(--extreme); color: white; }
+.btn-abort:disabled { opacity: 0.4; cursor: default; }
+.btn-notam  { background: #7c3aed; color: white; }
+
+/* Layer toggles */
+.ops-layers { display: flex; flex-direction: column; gap: 0.3rem; }
+.layer-toggle { display: flex; align-items: center; gap: 0.45rem; font-size: 0.82rem; cursor: pointer; user-select: none; }
+.layer-toggle input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px; cursor: pointer; }
+
+/* Ops modal */
+.ops-modal-overlay {
+  position: fixed; inset: 0; z-index: 200;
+  background: rgba(0,0,0,0.55);
+  display: flex; align-items: center; justify-content: center;
+  padding: 1rem;
+}
+.ops-modal {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 1.25rem;
+  width: 100%; max-width: 420px;
+  max-height: 90dvh; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 0.75rem;
+}
+.ops-modal-header {
+  display: flex; justify-content: space-between; align-items: center;
+  margin-bottom: 0.25rem;
+}
+.ops-modal-input {
+  display: block; width: 100%; margin-top: 0.3rem;
+  background: var(--bg); border: 1px solid var(--border);
+  color: var(--text); padding: 0.55rem 0.75rem;
+  border-radius: 8px; font-size: 0.88rem; font-family: inherit;
+}
+.ops-modal-input:focus { outline: none; border-color: var(--primary); }
