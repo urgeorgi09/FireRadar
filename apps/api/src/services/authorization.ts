@@ -1,12 +1,13 @@
 /**
- * Авторизация — JWT от httpOnly бисквитка + CSRF double-submit проверка.
+ * Авторизация — JWT от httpOnly бисквитка или Bearer + cookie CSRF проверка.
  *
  * requireActiveUser():
- *   1. Чете access_token от Cookie (httpOnly).
+ *   1. Чете access_token от Cookie (приоритет) или Authorization: Bearer.
  *   2. Верифицира JWT подписа.
  *   3. Проверява базата (user active + role).
- *   4. За state-changing методи (POST/PATCH/PUT/DELETE) — проверява
- *      CSRF double-submit: XSRF-TOKEN cookie == X-CSRF-Token header.
+ *   4. За cookie-authenticated state-changing заявки — проверява CSRF
+ *      double-submit: XSRF-TOKEN cookie == X-CSRF-Token header.
+ *      Само валиден Bearer auth пропуска CSRF.
  *      Публичните endpoints (POST /alerts с Turnstile, POST /sensors/tower-alert
  *      с X-API-Key) са изключени от CSRF проверката чрез skipCsrf: true.
  */
@@ -27,12 +28,12 @@ export async function findActiveUser(id: number) {
 
 export function requireActiveUser(allowedRoles: readonly UserRole[], opts?: { skipCsrf?: boolean }) {
   return async (req: FastifyRequest, reply: FastifyReply) => {
-    const token = extractToken(req)
-    if (!token) return reply.status(401).send({ error: 'Не сте влезли в системата' })
+    const authentication = extractToken(req)
+    if (!authentication) return reply.status(401).send({ error: 'Не сте влезли в системата' })
 
     let claims: { id?: unknown; exp?: unknown }
     try {
-      claims = (req.server as any).jwt.verify(token) as { id?: unknown; exp?: unknown }
+      claims = (req.server as any).jwt.verify(authentication.token) as { id?: unknown; exp?: unknown }
     } catch {
       return reply.status(401).send({ error: 'Невалиден или изтекъл токен' })
     }
@@ -45,7 +46,7 @@ export function requireActiveUser(allowedRoles: readonly UserRole[], opts?: { sk
     if (!allowedRoles.includes(user.role as UserRole))
       return reply.status(403).send({ error: 'Нямате права за тази операция' })
 
-    if (!opts?.skipCsrf && !checkCsrf(req, reply)) return
+    if (!opts?.skipCsrf && authentication.source === 'cookie' && !checkCsrf(req, reply)) return
 
     req.user = { ...claims, id: user.id, role: user.role, email: user.email }
   }
@@ -69,17 +70,16 @@ export async function requireVerifiedDronePilot(req: FastifyRequest, reply: Fast
 }
 
 /**
- * Извлича access JWT от хедъра или бисквитката.
- * Поддържа и стария Bearer формат за обратна съвместимост с тестовете.
+ * Cookie auth keeps priority when both credentials are present. Only a
+ * successfully verified Bearer token authenticates without CSRF protection.
  */
-function extractToken(req: FastifyRequest): string | null {
-  // 1. httpOnly бисквитка (новият начин)
+function extractToken(req: FastifyRequest): { token: string; source: 'cookie' | 'bearer' } | null {
   const cookieToken = (req.cookies as Record<string, string>)?.access_token
-  if (cookieToken) return cookieToken
+  if (cookieToken) return { token: cookieToken, source: 'cookie' }
 
-  // 2. Authorization: Bearer <token> (стар начин — само в тестове и dev)
+  // Bearer is used only when there is no access cookie.
   const authHeader = req.headers.authorization
-  if (authHeader?.startsWith('Bearer ')) return authHeader.slice(7)
+  if (authHeader?.startsWith('Bearer ')) return { token: authHeader.slice(7), source: 'bearer' }
 
   return null
 }

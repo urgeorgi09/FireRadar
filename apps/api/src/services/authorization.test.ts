@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import Fastify from 'fastify'
 import jwt from '@fastify/jwt'
 import towerRoutes from '../routes/towers.js'
+import { requireActiveUser } from './authorization.js'
 
 const { query } = vi.hoisted(() => ({ query: vi.fn() }))
 vi.mock('../db/client.js', () => ({ default: query }))
@@ -70,23 +71,46 @@ describe('CSRF double-submit protection', () => {
     await app.register(jwt, { secret: 'test-secret-for-csrf-tests' })
     await app.register(cookie, { secret: 'csrf-cookie-secret' })
     await app.register(towerRoutes, { prefix: '/towers' })
+    app.post('/csrf-test', { preHandler: requireActiveUser(['dispatcher']) }, async () => ({ ok: true }))
     await app.ready()
   }
 
-  it('rejects PATCH without X-CSRF-Token header with 403', async () => {
-    // Dispatcher токен и валидни данни, но без CSRF header
-    query.mockResolvedValue([
-      { id: 3, email: 'disp@test.com', role: 'dispatcher', active: true },
-    ])
+  it('rejects cookie-authenticated POST without CSRF with 403', async () => {
+    query.mockResolvedValueOnce([{ id: 3, email: 'disp@test.com', role: 'dispatcher', active: true }])
     await createApp()
     const token = app.jwt.sign({ id: 3, role: 'dispatcher', email: 'disp@test.com' })
 
     const res = await app.inject({
-      method: 'PATCH',
-      url: '/towers/alerts/1',
+      method: 'POST',
+      url: '/csrf-test',
+      cookies: { access_token: token },
+    })
+    expect(res.statusCode).toBe(403)
+  })
+
+  it('allows a valid Bearer-authenticated POST without CSRF', async () => {
+    query.mockResolvedValueOnce([{ id: 3, email: 'disp@test.com', role: 'dispatcher', active: true }])
+    await createApp()
+    const token = app.jwt.sign({ id: 3, role: 'dispatcher', email: 'disp@test.com' })
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/csrf-test',
       headers: { authorization: `Bearer ${token}` },
-      payload: { status: 'confirmed' },
-      // Намерено: без X-CSRF-Token и без XSRF-TOKEN бисквитка
+    })
+    expect(res.statusCode).toBe(200)
+  })
+
+  it('keeps cookie priority when an invalid Bearer is also present', async () => {
+    query.mockResolvedValueOnce([{ id: 3, email: 'disp@test.com', role: 'dispatcher', active: true }])
+    await createApp()
+    const token = app.jwt.sign({ id: 3, role: 'dispatcher', email: 'disp@test.com' })
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/csrf-test',
+      headers: { authorization: 'Bearer invalid-token' },
+      cookies: { access_token: token },
     })
     expect(res.statusCode).toBe(403)
   })
@@ -104,11 +128,8 @@ describe('CSRF double-submit protection', () => {
     const res = await app.inject({
       method: 'PATCH',
       url: '/towers/alerts/1',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'x-csrf-token': csrfValue,
-      },
-      cookies: { 'XSRF-TOKEN': csrfValue },
+      headers: { 'x-csrf-token': csrfValue },
+      cookies: { access_token: token, 'XSRF-TOKEN': csrfValue },
       payload: { status: 'confirmed' },
     })
     // 403 ако CSRF блокира, 400/404 ако CSRF премине

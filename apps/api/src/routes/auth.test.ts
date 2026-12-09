@@ -98,6 +98,27 @@ describe('authentication routes — httpOnly cookies + CSRF', () => {
     expect(csrfCookie.toLowerCase()).toContain('samesite=strict')
   })
 
+  it('returns mobile tokens as JSON without setting cookies', async () => {
+    query.mockResolvedValueOnce([{
+      id: 1, email: 'mobile@test.com', password: 'hashed',
+      role: 'dispatcher', active: true,
+    }])
+
+    const res = await app.inject({
+      method: 'POST', url: '/auth/login',
+      headers: { 'x-client-type': 'mobile' },
+      payload: { email: 'mobile@test.com', password: 'correct-pass' },
+    })
+
+    expect(res.statusCode).toBe(200)
+    expect(res.headers['set-cookie']).toBeUndefined()
+    const body = res.json()
+    expect(body.access).toEqual(expect.any(String))
+    expect(body.refresh).toEqual(expect.any(String))
+    expect(body.role).toBe('dispatcher')
+    expect(body.email).toBe('mobile@test.com')
+  })
+
   it('response body contains role and email but NOT a token field', async () => {
     query.mockResolvedValueOnce([{
       id: 1, email: 'admin@test.com', password: 'hashed',
@@ -193,6 +214,25 @@ describe('authentication routes — httpOnly cookies + CSRF', () => {
     const cookies = parseCookies(res.headers as any)
     expect(cookies.has('access_token')).toBe(true)
     expect(cookies.has('XSRF-TOKEN')).toBe(true)
+  })
+
+  it('returns refreshed mobile tokens as JSON without setting cookies', async () => {
+    const refreshToken = app.jwt.sign({ id: 1, type: 'refresh' }, { expiresIn: '7d' })
+    query.mockResolvedValueOnce([{ id: 1, email: 'mobile@test.com', role: 'admin', active: true }])
+
+    const res = await app.inject({
+      method: 'POST', url: '/auth/refresh',
+      headers: { 'x-client-type': 'mobile' },
+      payload: { refresh: refreshToken },
+    })
+
+    expect(res.statusCode).toBe(200)
+    expect(res.headers['set-cookie']).toBeUndefined()
+    const body = res.json()
+    expect(body.access).toEqual(expect.any(String))
+    expect(body.refresh).toEqual(expect.any(String))
+    expect(body.role).toBe('admin')
+    expect(body.email).toBe('mobile@test.com')
   })
 
   it('rejects /refresh with a non-refresh typed token', async () => {

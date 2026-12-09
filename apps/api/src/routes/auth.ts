@@ -5,8 +5,8 @@
  *   access_token  → httpOnly, Secure (само в production), SameSite=Lax, 15 мин
  *   refresh_token → httpOnly, Secure (само в production), SameSite=Lax, 7 дни
  *   XSRF-TOKEN    → readable от JS (без httpOnly), SameSite=Strict, 15 мин
- *                   Клиентът го изпраща в X-CSRF-Token header при всяко
- *                   state-changing заявка; сървърът проверява съвпадението.
+ *                   При cookie authentication клиентът го изпраща в
+ *                   X-CSRF-Token header за state-changing заявки.
  *
  * Защо SameSite=Lax вместо Strict?
  *   fireradar-bg.org и admin.fireradar-bg.org са различни origin-и.
@@ -21,7 +21,7 @@
  *   и я изпраща в header; сървърът проверява дали cookie == header.
  *   Атакуващ от различен origin не може да прочете бисквитката (SameSite).
  */
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyReply } from 'fastify'
 import { z } from 'zod'
 import bcrypt from 'bcrypt'
 import { randomBytes } from 'node:crypto'
@@ -57,20 +57,29 @@ function csrfCookieOptions(maxAge: number) {
   }
 }
 
-/** Издава access + refresh токени и задава трите бисквитки в отговора. */
+/** Издава access + refresh токени; за web задава и трите бисквитки. */
 async function issueTokens(
   app: FastifyInstance,
-  reply: Parameters<typeof app.jwt.sign>[1] extends infer _ ? any : never,
+  reply: FastifyReply,
   user: { id: number; role: string; email: string },
+  mobile: boolean,
 ) {
   const accessToken  = app.jwt.sign({ id: user.id, role: user.role, email: user.email })
   // Refresh токенът носи само id — ролята и email-ът се вземат наново от DB при refresh
   const refreshToken = app.jwt.sign({ id: user.id, type: 'refresh' }, { expiresIn: '7d' })
+  if (mobile) return { accessToken, refreshToken }
+
   const csrfToken    = randomBytes(32).toString('hex')
 
   reply.setCookie('access_token',  accessToken,  authCookieOptions(15 * 60))
   reply.setCookie('refresh_token', refreshToken, authCookieOptions(7 * 24 * 60 * 60))
   reply.setCookie('XSRF-TOKEN',    csrfToken,    csrfCookieOptions(15 * 60))
+  return { accessToken, refreshToken }
+}
+
+function isMobileClient(req: { headers: Record<string, string | string[] | undefined> }): boolean {
+  const clientType = req.headers['x-client-type']
+  return typeof clientType === 'string' && clientType.trim().toLowerCase() === 'mobile'
 }
 
 export default async function authRoutes(app: FastifyInstance) {
@@ -95,13 +104,19 @@ export default async function authRoutes(app: FastifyInstance) {
     if (!ok || !user.active || user.role === 'citizen')
       return reply.status(401).send({ error: 'Грешен имейл или парола' })
 
-    await issueTokens(app, reply, user)
+    const mobile = isMobileClient(req)
+    const tokens = await issueTokens(app, reply, user, mobile)
+    if (mobile) return { role: user.role, email: user.email, access: tokens.accessToken, refresh: tokens.refreshToken }
     return { role: user.role, email: user.email }
   })
 
-  // Обнови токена чрез refresh_token бисквитка
+  // Web refresh uses the cookie; mobile refresh supplies its token in JSON.
   app.post('/refresh', async (req, reply) => {
-    const refreshToken = req.cookies?.refresh_token
+    const mobile = isMobileClient(req)
+    const mobileBody = z.object({ refresh: z.string().min(1) }).safeParse(req.body)
+    const refreshToken = mobile
+      ? (mobileBody.success ? mobileBody.data.refresh : undefined)
+      : req.cookies?.refresh_token
     if (!refreshToken)
       return reply.status(401).send({ error: 'Няма refresh токен' })
 
@@ -118,7 +133,8 @@ export default async function authRoutes(app: FastifyInstance) {
     const user = await findActiveUser(claims.id)
     if (!user) return reply.status(401).send({ error: 'Потребителят е неактивен или не съществува' })
 
-    await issueTokens(app, reply, user)
+    const tokens = await issueTokens(app, reply, user, mobile)
+    if (mobile) return { role: user.role, email: user.email, access: tokens.accessToken, refresh: tokens.refreshToken }
     return { role: user.role, email: user.email }
   })
 
