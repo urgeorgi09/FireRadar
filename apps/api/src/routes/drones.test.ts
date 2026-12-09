@@ -4,12 +4,13 @@ import jwt from '@fastify/jwt'
 import cookie from '@fastify/cookie'
 import droneRoutes from './drones.js'
 
-const { query, begin } = vi.hoisted(() => ({
+const { query, begin, json } = vi.hoisted(() => ({
   query: vi.fn(),
   begin: vi.fn(),
+  json: vi.fn((value: unknown) => value),
 }))
 vi.mock('../db/client.js', () => ({
-  default: Object.assign(query, { begin, json: vi.fn() }),
+  default: Object.assign(query, { begin, json }),
 }))
 
 describe('drone dispatch routes', () => {
@@ -23,6 +24,16 @@ describe('drone dispatch routes', () => {
     await app.ready()
     return app
   }
+
+  const dispatchCases = [
+    { url: '/drones/dispatch/recon', payload: { tower_alert_id: 12 }, targetTable: 'tower_alerts', status: 'pending' },
+    { url: '/drones/dispatch/tanker', payload: { tower_alert_id: 12 }, targetTable: 'tower_alerts', status: 'confirmed' },
+    { url: '/drones/dispatch/citizen-alert', payload: { alert_id: 12 }, targetTable: 'alerts', status: 'pending' },
+    { url: '/drones/dispatch/citizen-alert/tanker', payload: { alert_id: 12 }, targetTable: 'alerts', status: 'confirmed' },
+  ]
+  const blockingCases = dispatchCases.flatMap(dispatchCase =>
+    ['NOTAM_ACTIVE', 'GVA_RESTRICTED'].map(zoneType => ({ ...dispatchCase, zoneType })),
+  )
 
   afterEach(async () => {
     await app.close()
@@ -133,6 +144,7 @@ describe('drone dispatch routes', () => {
           return [{ id: 12, lat: 42.6, lon: 23.3, status: 'confirmed', drone_tanker_id: null }]
         if (statement.includes('FROM drones'))
           return [{ id: 9, name: 'Водоноска-1', base_lat: 42.65, base_lon: 23.28 }]
+        if (statement.includes('INSERT INTO drone_missions')) return [{ id: 33 }]
         return []
       }),
     )
@@ -152,5 +164,177 @@ describe('drone dispatch routes', () => {
     expect(response.json()).toMatchObject({ drone: { id: 9, name: 'Водоноска-1' } })
     expect(statements.some(statement => statement.includes('UPDATE alerts SET drone_tanker_id'))).toBe(true)
     expect(statements.some(statement => statement.includes('INSERT INTO audit_log'))).toBe(true)
+  })
+
+  it.each(blockingCases)('blocks $url when the target intersects $zoneType', async ({ url, payload, targetTable, status, zoneType }) => {
+    query.mockResolvedValue([{ id: 2, email: 'dispatch@example.test', role: 'dispatcher', active: true }])
+    const calls: { statement: string; values: unknown[] }[] = []
+    begin.mockImplementation(async (callback: (tx: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown[]>) => unknown) =>
+      callback(async (strings, ...values) => {
+        const statement = strings.join(' ')
+        calls.push({ statement, values })
+        if (statement.includes(`FROM ${targetTable}`)) {
+          return targetTable === 'alerts'
+            ? [{ id: 12, lat: 42.6, lon: 23.3, status, drone_recon_id: null, drone_tanker_id: null }]
+            : [{ id: 12, lat: 42.6, lon: 23.3, status }]
+        }
+        if (statement.includes('FROM airspace_zones'))
+          return [{ id: 41, name: `Active ${zoneType}`, zone_type: zoneType }]
+        return []
+      }),
+    )
+
+    await createApp()
+    const token = app.jwt.sign({ id: 2, role: 'dispatcher', email: 'dispatch@example.test' })
+    const response = await app.inject({
+      method: 'POST',
+      url,
+      headers: { authorization: `Bearer ${token}`, 'x-csrf-token': 'test-csrf-value' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf-value' },
+      payload,
+    })
+
+    expect(response.statusCode).toBe(409)
+    expect(response.json()).toMatchObject({
+      error: expect.any(String),
+      zone: { id: 41, name: `Active ${zoneType}`, zone_type: zoneType },
+    })
+    expect(calls.some(({ statement }) => statement.includes('ST_Intersects'))).toBe(true)
+    expect(calls.some(({ statement }) => statement.includes('INSERT INTO audit_log'))).toBe(true)
+    expect(calls.some(({ statement }) => /UPDATE\s+drones/i.test(statement))).toBe(false)
+    expect(calls.some(({ statement }) => /UPDATE\s+(alerts|tower_alerts)/i.test(statement))).toBe(false)
+    expect(calls.some(({ statement }) => statement.includes('INSERT INTO drone_missions'))).toBe(false)
+    const auditCall = calls.find(({ statement }) => statement.includes('INSERT INTO audit_log'))
+    expect(auditCall?.values).toEqual(expect.arrayContaining([
+      2,
+      'dispatch@example.test',
+      expect.objectContaining({
+        lat: 42.6,
+        lon: 23.3,
+        zone: { id: 41, name: `Active ${zoneType}`, zone_type: zoneType },
+      }),
+    ]))
+    const zoneQuery = calls.find(({ statement }) => statement.includes('FROM airspace_zones'))?.statement
+    expect(zoneQuery).toContain('is_active')
+    expect(zoneQuery).toContain('valid_from')
+    expect(zoneQuery).toContain('valid_until')
+    expect(zoneQuery).toContain('NOTAM_ACTIVE')
+    expect(zoneQuery).toContain('GVA_RESTRICTED')
+  })
+
+  it.each(dispatchCases)('records a mission and preserves the dispatch response for $url', async ({ url, payload, targetTable, status }) => {
+    query.mockResolvedValue([{ id: 2, email: 'dispatch@example.test', role: 'dispatcher', active: true }])
+    const statements: string[] = []
+    begin.mockImplementation(async (callback: (tx: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown[]>) => unknown) =>
+      callback(async strings => {
+        const statement = strings.join(' ')
+        statements.push(statement)
+        if (statement.includes(`FROM ${targetTable}`)) {
+          return targetTable === 'alerts'
+            ? [{ id: 12, lat: 42.6, lon: 23.3, status, drone_recon_id: null, drone_tanker_id: null }]
+            : [{ id: 12, lat: 42.6, lon: 23.3, status }]
+        }
+        if (statement.includes('FROM airspace_zones')) return []
+        if (statement.includes('FROM drones'))
+          return [{ id: 9, name: 'Demo drone', base_lat: 42.65, base_lon: 23.28 }]
+        if (statement.includes('INSERT INTO drone_missions')) return [{ id: 77 }]
+        if (statement.includes('UPDATE drones'))
+          return [{ id: 9, name: 'Demo drone', status: 'en_route', base_lat: 42.65, base_lon: 23.28, tower_alert_id: 12 }]
+        return []
+      }),
+    )
+    vi.spyOn(globalThis, 'setInterval').mockReturnValue(0 as unknown as ReturnType<typeof setInterval>)
+
+    await createApp()
+    const token = app.jwt.sign({ id: 2, role: 'dispatcher', email: 'dispatch@example.test' })
+    const response = await app.inject({
+      method: 'POST',
+      url,
+      headers: { authorization: `Bearer ${token}`, 'x-csrf-token': 'test-csrf-value' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf-value' },
+      payload,
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(response.json()).toMatchObject({ drone: { id: 9, name: 'Demo drone' }, message: expect.any(String) })
+    const missionInsert = statements.find(statement => statement.includes('INSERT INTO drone_missions'))
+    expect(missionInsert).toContain("'dispatched'")
+    expect(missionInsert).toContain(targetTable === 'tower_alerts' ? 'tower_alert_id' : 'alert_id')
+    const zoneQuery = statements.find(statement => statement.includes('FROM airspace_zones'))
+    expect(zoneQuery).toContain('valid_from')
+    expect(zoneQuery).toContain('valid_until')
+  })
+
+  it('returns NATURA2000 intersections as a warning without blocking dispatch', async () => {
+    query.mockResolvedValue([{ id: 2, email: 'dispatch@example.test', role: 'dispatcher', active: true }])
+    begin.mockImplementation(async (callback: (tx: (strings: TemplateStringsArray) => Promise<unknown[]>) => unknown) =>
+      callback(async strings => {
+        const statement = strings.join(' ')
+        if (statement.includes('FROM tower_alerts'))
+          return [{ id: 12, lat: 42.6, lon: 23.3, status: 'pending' }]
+        if (statement.includes('FROM airspace_zones'))
+          return [{ id: 43, name: 'Protected habitat', zone_type: 'NATURA2000' }]
+        if (statement.includes('FROM drones'))
+          return [{ id: 9, name: 'Demo drone', base_lat: 42.65, base_lon: 23.28 }]
+        if (statement.includes('INSERT INTO drone_missions')) return [{ id: 74 }]
+        if (statement.includes('UPDATE drones'))
+          return [{ id: 9, name: 'Demo drone', status: 'en_route', base_lat: 42.65, base_lon: 23.28, tower_alert_id: 12 }]
+        return []
+      }),
+    )
+    vi.spyOn(globalThis, 'setInterval').mockReturnValue(0 as unknown as ReturnType<typeof setInterval>)
+
+    await createApp()
+    const token = app.jwt.sign({ id: 2, role: 'dispatcher', email: 'dispatch@example.test' })
+    const response = await app.inject({
+      method: 'POST',
+      url: '/drones/dispatch/recon',
+      headers: { authorization: `Bearer ${token}`, 'x-csrf-token': 'test-csrf-value' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf-value' },
+      payload: { tower_alert_id: 12 },
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(response.json()).toMatchObject({
+      drone: { id: 9, status: 'en_route' },
+      message: expect.any(String),
+      warnings: [expect.objectContaining({ id: 43, zone_type: 'NATURA2000' })],
+    })
+  })
+
+  it('does not block a target when the NOTAM validity period has expired', async () => {
+    query.mockResolvedValue([{ id: 2, email: 'dispatch@example.test', role: 'dispatcher', active: true }])
+    const statements: string[] = []
+    begin.mockImplementation(async (callback: (tx: (strings: TemplateStringsArray) => Promise<unknown[]>) => unknown) =>
+      callback(async strings => {
+        const statement = strings.join(' ')
+        statements.push(statement)
+        if (statement.includes('FROM tower_alerts'))
+          return [{ id: 12, lat: 42.6, lon: 23.3, status: 'pending' }]
+        if (statement.includes('FROM airspace_zones')) return []
+        if (statement.includes('FROM drones'))
+          return [{ id: 9, name: 'Demo drone', base_lat: 42.65, base_lon: 23.28 }]
+        if (statement.includes('INSERT INTO drone_missions')) return [{ id: 75 }]
+        if (statement.includes('UPDATE drones'))
+          return [{ id: 9, name: 'Demo drone', status: 'en_route', base_lat: 42.65, base_lon: 23.28, tower_alert_id: 12 }]
+        return []
+      }),
+    )
+    vi.spyOn(globalThis, 'setInterval').mockReturnValue(0 as unknown as ReturnType<typeof setInterval>)
+
+    await createApp()
+    const token = app.jwt.sign({ id: 2, role: 'dispatcher', email: 'dispatch@example.test' })
+    const response = await app.inject({
+      method: 'POST',
+      url: '/drones/dispatch/recon',
+      headers: { authorization: `Bearer ${token}`, 'x-csrf-token': 'test-csrf-value' },
+      cookies: { 'XSRF-TOKEN': 'test-csrf-value' },
+      payload: { tower_alert_id: 12 },
+    })
+
+    expect(response.statusCode).toBe(200)
+    const zoneQuery = statements.find(statement => statement.includes('FROM airspace_zones'))
+    expect(zoneQuery).toContain('valid_until')
+    expect(zoneQuery).toContain('NOW()')
   })
 })

@@ -31,6 +31,14 @@ describe('database migrations with PostgreSQL', () => {
     isolatedDatabase = postgres(databaseUrl!, { max: 1 })
     await isolatedDatabase.unsafe(`SET search_path TO "${schema}", public`)
     await isolatedDatabase`
+      CREATE TABLE schema_migrations (
+        version TEXT PRIMARY KEY,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CONSTRAINT reject_dispatch_migration
+          CHECK (version <> '011_dispatch_airspace_mission_links')
+      )
+    `
+    await isolatedDatabase`
       CREATE TABLE users (
         id SERIAL PRIMARY KEY,
         email TEXT UNIQUE NOT NULL,
@@ -106,9 +114,39 @@ describe('database migrations with PostgreSQL', () => {
       INSERT INTO alerts (user_id, lat, lon) VALUES (${user.id}, 42, 23)
       RETURNING id
     `
+    const [towerAlert] = await isolatedDatabase<{ id: number }[]>`
+      INSERT INTO tower_alerts (tower_id, lat, lon, geom, status)
+      VALUES (1, 42, 23, ST_SetSRID(ST_MakePoint(23, 42), 4326), 'pending')
+      RETURNING id
+    `
     const key = 'migration-test-key'
     await isolatedDatabase`INSERT INTO sensor_api_keys (api_key) VALUES (${key})`
 
+    await expect(runMigrations(isolatedDatabase)).rejects.toThrow()
+    const [failedVersion] = await isolatedDatabase<{ count: number }[]>`
+      SELECT COUNT(*)::int AS count
+      FROM schema_migrations
+      WHERE version = '011_dispatch_airspace_mission_links'
+    `
+    const [rolledBackColumn] = await isolatedDatabase<{ exists: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = ${schema}
+          AND table_name = 'drone_missions'
+          AND column_name = 'tower_alert_id'
+      ) AS exists
+    `
+    const [rolledBackConstraint] = await isolatedDatabase<{ definition: string }[]>`
+      SELECT pg_get_constraintdef(oid) AS definition
+      FROM pg_constraint
+      WHERE conrelid = 'airspace_zones'::regclass
+        AND conname = 'airspace_zones_zone_type_check'
+    `
+    expect(failedVersion.count).toBe(0)
+    expect(rolledBackColumn.exists).toBe(false)
+    expect(rolledBackConstraint.definition).toContain('restricted')
+    expect(rolledBackConstraint.definition).not.toContain('NOTAM_ACTIVE')
+    await isolatedDatabase`ALTER TABLE schema_migrations DROP CONSTRAINT reject_dispatch_migration`
     await runMigrations(isolatedDatabase)
     await runMigrations(isolatedDatabase)
 
@@ -222,6 +260,17 @@ describe('database migrations with PostgreSQL', () => {
       )
     `
     await isolatedDatabase`INSERT INTO drone_missions (drone_id, alert_id) VALUES (1, ${alert.id})`
+    await isolatedDatabase`
+      INSERT INTO drone_missions (drone_id, tower_alert_id)
+      VALUES (1, ${towerAlert.id})
+    `
+    await isolatedDatabase`
+      INSERT INTO airspace_zones (zone_type, name, geom)
+      VALUES
+        ('NOTAM_ACTIVE', 'Test NOTAM', ST_Multi(ST_GeomFromText('POLYGON((23 42, 24 42, 24 43, 23 43, 23 42))', 4326))),
+        ('GVA_RESTRICTED', 'Test GVA zone', ST_Multi(ST_GeomFromText('POLYGON((23 42, 24 42, 24 43, 23 43, 23 42))', 4326))),
+        ('NATURA2000', 'Test Natura zone', ST_Multi(ST_GeomFromText('POLYGON((23 42, 24 42, 24 43, 23 43, 23 42))', 4326)))
+    `
     await isolatedDatabase`INSERT INTO tower_telemetry (tower_id) VALUES (1)`
 
     const [countsBeforeRerun] = await isolatedDatabase<{
@@ -281,9 +330,10 @@ describe('database migrations with PostgreSQL', () => {
         '007_push_subscriptions',
         '008_volunteer_missions',
         '009_airspace_drone_missions',
-        '010_tower_telemetry'
+        '010_tower_telemetry',
+        '011_dispatch_airspace_mission_links'
       )
     `
-    expect(newMigrationCount.count).toBe(5)
+    expect(newMigrationCount.count).toBe(6)
   })
 })

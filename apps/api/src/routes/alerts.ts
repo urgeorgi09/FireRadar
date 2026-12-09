@@ -4,6 +4,7 @@ import sql from '../db/client.js'
 import { loadBulgariaBoundaryGeoJSON } from '../services/bulgariaBoundary.js'
 import { verifyTurnstile } from '../services/turnstile.js'
 import { requireActiveUser } from '../services/authorization.js'
+import { assertTransition } from '../services/droneStateMachine.js'
 import { startDroneAnimation } from './drones.js'
 import { SYSTEM_ACTOR } from '../config.js'
 import { AlertSchema } from '@fireradar/shared'
@@ -88,6 +89,7 @@ export default async function alertRoutes(app: FastifyInstance) {
         ${alert.lon - delta} ${alert.lat + delta},
         ${alert.lon - delta} ${alert.lat - delta}
       ))`
+      assertTransition('idle', 'en_route')
       await tx`
         UPDATE drones SET
           status = 'en_route',

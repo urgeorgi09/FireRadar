@@ -7,10 +7,63 @@
  * - POST /:id/move — симулиране на движение (позиция по интерполация)
  */
 import type { FastifyInstance } from 'fastify'
+import type { TransactionSql } from 'postgres'
 import { z } from 'zod'
 import sql from '../db/client.js'
 import { requireActiveUser } from '../services/authorization.js'
+import { assertTransition, DroneTransitionError, type DroneStatus } from '../services/droneStateMachine.js'
 import { realtimeBus } from '../services/realtimeBus.js'
+
+type DispatchActor = { id: number; email: string }
+type AirspaceZone = { id: number; name: string; zone_type: string }
+type DispatchTarget = { lat: number; lon: number; type: 'tower_alert' | 'citizen_alert'; id: number }
+
+const BLOCKING_AIRSPACE_TYPES = ['NOTAM_ACTIVE', 'GVA_RESTRICTED'] as const
+
+async function checkDispatchAirspace(
+  tx: TransactionSql,
+  actor: DispatchActor,
+  target: DispatchTarget,
+) {
+  const zones = await tx<AirspaceZone[]>`
+    SELECT z.id, z.name, z.zone_type
+    FROM airspace_zones z
+    WHERE z.is_active
+      AND (z.valid_from IS NULL OR z.valid_from <= NOW())
+      AND (z.valid_until IS NULL OR z.valid_until > NOW())
+      AND z.zone_type IN ('NOTAM_ACTIVE', 'GVA_RESTRICTED', 'NATURA2000')
+      AND ST_Intersects(
+        z.geom,
+        ST_SetSRID(ST_MakePoint(${target.lon}, ${target.lat}), 4326)
+      )
+    ORDER BY z.id
+  `
+  const blockedZone = zones.find(zone =>
+    BLOCKING_AIRSPACE_TYPES.some(zoneType => zoneType === zone.zone_type),
+  ) ?? null
+  if (blockedZone) {
+    await tx`
+      INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
+      VALUES (
+        ${actor.id},
+        ${actor.email},
+        'dispatch_blocked_airspace',
+        ${`airspace_zone:${blockedZone.id}`},
+        ${sql.json({
+          target_type: target.type,
+          target_id: target.id,
+          lat: target.lat,
+          lon: target.lon,
+          zone: blockedZone,
+        })}
+      )
+    `
+  }
+  return {
+    blockedZone,
+    warnings: zones.filter(zone => zone.zone_type === 'NATURA2000'),
+  }
+}
 
 function publishDroneStatus(id: number, status: string, lat: number | null, lon: number | null) {
   realtimeBus.publish('ops', { type: 'drone.status.updated', id, status, lat, lon })
@@ -52,6 +105,20 @@ export default async function droneRoutes(app: FastifyInstance) {
       `
       if (!alert) return { ok: false as const, error: 'Сигналът не е намерен', status: 404 as const }
 
+      const airspace = await checkDispatchAirspace(tx, actor, {
+        type: 'tower_alert',
+        id: alert.id,
+        lat: alert.lat,
+        lon: alert.lon,
+      })
+      if (airspace.blockedZone)
+        return {
+          ok: false as const,
+          error: 'Целта попада в забранена въздушна зона',
+          status: 409 as const,
+          zone: airspace.blockedZone,
+        }
+
       const [drone] = await tx<{ id: number; name: string; base_lat: number; base_lon: number }[]>`
         SELECT d.*
         FROM drones d
@@ -65,6 +132,7 @@ export default async function droneRoutes(app: FastifyInstance) {
       `
       if (!drone) return { ok: false as const, error: 'Няма свободен разузнавателен дрон в момента. Опитай след малко.', status: 409 as const }
 
+      assertTransition('idle', 'en_route')
       const delta = 0.009
       const missionPoly = `POLYGON((
         ${alert.lon - delta} ${alert.lat - delta},
@@ -84,17 +152,40 @@ export default async function droneRoutes(app: FastifyInstance) {
       `
       if (!updated) throw new Error('Failed to update dispatched drone')
       await tx`UPDATE tower_alerts SET drone_recon_id = ${drone.id}, updated_at = NOW() WHERE id = ${tower_alert_id}`
+      const [mission] = await tx<{ id: number }[]>`
+        INSERT INTO drone_missions (drone_id, tower_alert_id, status)
+        VALUES (${drone.id}, ${tower_alert_id}, 'dispatched')
+        RETURNING id
+      `
+      if (!mission) throw new Error('Failed to create drone mission')
       await tx`
         INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
         VALUES (${actor.id}, ${actor.email}, 'dispatch_drone', ${String(drone.id)},
           ${sql.json({ drone_type: 'recon', tower_alert_id })})
       `
-      return { ok: true as const, drone: updated, baseLat: drone.base_lat, baseLon: drone.base_lon, targetLat: alert.lat, targetLon: alert.lon }
+      return {
+        ok: true as const,
+        drone: updated,
+        missionId: mission.id,
+        warnings: airspace.warnings,
+        baseLat: drone.base_lat,
+        baseLon: drone.base_lon,
+        targetLat: alert.lat,
+        targetLon: alert.lon,
+      }
     })
-    if (!result.ok) return reply.status(result.status).send({ error: result.error })
+    if (!result.ok)
+      return reply.status(result.status).send({
+        error: result.error,
+        ...('zone' in result ? { zone: result.zone } : {}),
+      })
     publishDroneStatus(result.drone.id, result.drone.status, result.baseLat, result.baseLon)
-    startDroneAnimation(result.drone.id, result.baseLat, result.baseLon, result.targetLat, result.targetLon, 'recon', app)
-    return { drone: result.drone, message: `${result.drone.name} изпратен към сигнал #${tower_alert_id}` }
+    startDroneAnimation(result.drone.id, result.baseLat, result.baseLon, result.targetLat, result.targetLon, 'recon', app, result.missionId)
+    return {
+      drone: result.drone,
+      message: `${result.drone.name} изпратен към сигнал #${tower_alert_id}`,
+      ...(result.warnings.length ? { warnings: result.warnings } : {}),
+    }
   })
 
   app.post('/dispatch/citizen-alert', async (req, reply) => {
@@ -115,6 +206,20 @@ export default async function droneRoutes(app: FastifyInstance) {
       if (alert.drone_recon_id)
         return { ok: false as const, error: 'Към този сигнал вече е изпратен дрон', status: 409 as const }
 
+      const airspace = await checkDispatchAirspace(tx, actor, {
+        type: 'citizen_alert',
+        id: alert.id,
+        lat: alert.lat,
+        lon: alert.lon,
+      })
+      if (airspace.blockedZone)
+        return {
+          ok: false as const,
+          error: 'Целта попада в забранена въздушна зона',
+          status: 409 as const,
+          zone: airspace.blockedZone,
+        }
+
       const [drone] = await tx<{ id: number; name: string; base_lat: number; base_lon: number }[]>`
         SELECT d.id, d.name, d.base_lat, d.base_lon
         FROM drones d
@@ -129,6 +234,7 @@ export default async function droneRoutes(app: FastifyInstance) {
       if (!drone)
         return { ok: false as const, error: 'Няма свободен разузнавателен дрон в момента.', status: 409 as const }
 
+      assertTransition('idle', 'en_route')
       const delta = 0.009
       const missionPoly = `POLYGON((
         ${alert.lon - delta} ${alert.lat - delta},
@@ -149,17 +255,31 @@ export default async function droneRoutes(app: FastifyInstance) {
         WHERE id = ${drone.id}
       `
       await tx`UPDATE alerts SET drone_recon_id = ${drone.id} WHERE id = ${alert.id}`
+      const [mission] = await tx<{ id: number }[]>`
+        INSERT INTO drone_missions (drone_id, alert_id, status)
+        VALUES (${drone.id}, ${alert.id}, 'dispatched')
+        RETURNING id
+      `
+      if (!mission) throw new Error('Failed to create drone mission')
       await tx`
         INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
         VALUES (${actor.id}, ${actor.email}, 'dispatch_drone', ${String(drone.id)},
           ${sql.json({ drone_type: 'recon', citizen_alert_id: alert.id })})
       `
-      return { ok: true as const, alert, drone }
+      return { ok: true as const, alert, drone, missionId: mission.id, warnings: airspace.warnings }
     })
-    if (!result.ok) return reply.status(result.status).send({ error: result.error })
+    if (!result.ok)
+      return reply.status(result.status).send({
+        error: result.error,
+        ...('zone' in result ? { zone: result.zone } : {}),
+      })
     publishDroneStatus(result.drone.id, 'en_route', result.drone.base_lat, result.drone.base_lon)
-    startDroneAnimation(result.drone.id, result.drone.base_lat, result.drone.base_lon, result.alert.lat, result.alert.lon, 'recon', app)
-    return { drone: result.drone, message: `${result.drone.name} изпратен към граждански сигнал #${alert_id}` }
+    startDroneAnimation(result.drone.id, result.drone.base_lat, result.drone.base_lon, result.alert.lat, result.alert.lon, 'recon', app, result.missionId)
+    return {
+      drone: result.drone,
+      message: `${result.drone.name} изпратен към граждански сигнал #${alert_id}`,
+      ...(result.warnings.length ? { warnings: result.warnings } : {}),
+    }
   })
 
   app.post('/dispatch/citizen-alert/tanker', async (req, reply) => {
@@ -186,6 +306,20 @@ export default async function droneRoutes(app: FastifyInstance) {
       if (alert.drone_tanker_id)
         return { ok: false as const, error: 'Към този сигнал вече е изпратена водоноска', status: 409 as const }
 
+      const airspace = await checkDispatchAirspace(tx, actor, {
+        type: 'citizen_alert',
+        id: alert.id,
+        lat: alert.lat,
+        lon: alert.lon,
+      })
+      if (airspace.blockedZone)
+        return {
+          ok: false as const,
+          error: 'Целта попада в забранена въздушна зона',
+          status: 409 as const,
+          zone: airspace.blockedZone,
+        }
+
       const [drone] = await tx<{ id: number; name: string; base_lat: number; base_lon: number }[]>`
         SELECT d.id, d.name, d.base_lat, d.base_lon
         FROM drones d
@@ -200,6 +334,7 @@ export default async function droneRoutes(app: FastifyInstance) {
       if (!drone)
         return { ok: false as const, error: 'Няма свободна водоноска в момента.', status: 409 as const }
 
+      assertTransition('idle', 'en_route')
       const delta = 0.005
       const missionPoly = `POLYGON((
         ${alert.lon - delta} ${alert.lat - delta},
@@ -220,17 +355,31 @@ export default async function droneRoutes(app: FastifyInstance) {
         WHERE id = ${drone.id}
       `
       await tx`UPDATE alerts SET drone_tanker_id = ${drone.id} WHERE id = ${alert.id}`
+      const [mission] = await tx<{ id: number }[]>`
+        INSERT INTO drone_missions (drone_id, alert_id, status)
+        VALUES (${drone.id}, ${alert.id}, 'dispatched')
+        RETURNING id
+      `
+      if (!mission) throw new Error('Failed to create drone mission')
       await tx`
         INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
         VALUES (${actor.id}, ${actor.email}, 'dispatch_drone', ${String(drone.id)},
           ${sql.json({ drone_type: 'tanker', citizen_alert_id: alert.id })})
       `
-      return { ok: true as const, alert, drone }
+      return { ok: true as const, alert, drone, missionId: mission.id, warnings: airspace.warnings }
     })
-    if (!result.ok) return reply.status(result.status).send({ error: result.error })
+    if (!result.ok)
+      return reply.status(result.status).send({
+        error: result.error,
+        ...('zone' in result ? { zone: result.zone } : {}),
+      })
     publishDroneStatus(result.drone.id, 'en_route', result.drone.base_lat, result.drone.base_lon)
-    startDroneAnimation(result.drone.id, result.drone.base_lat, result.drone.base_lon, result.alert.lat, result.alert.lon, 'tanker', app)
-    return { drone: result.drone, message: `${result.drone.name} изпратена към граждански сигнал #${alert_id}` }
+    startDroneAnimation(result.drone.id, result.drone.base_lat, result.drone.base_lon, result.alert.lat, result.alert.lon, 'tanker', app, result.missionId)
+    return {
+      drone: result.drone,
+      message: `${result.drone.name} изпратена към граждански сигнал #${alert_id}`,
+      ...(result.warnings.length ? { warnings: result.warnings } : {}),
+    }
   })
 
   // ── POST /dispatch/tanker ─────────────────────────────────────────────────
@@ -251,6 +400,20 @@ export default async function droneRoutes(app: FastifyInstance) {
       if (alert.status !== 'confirmed')
         return { ok: false as const, error: 'Водоноска може да се изпрати само към потвърден пожар', status: 409 as const }
 
+      const airspace = await checkDispatchAirspace(tx, actor, {
+        type: 'tower_alert',
+        id: alert.id,
+        lat: alert.lat,
+        lon: alert.lon,
+      })
+      if (airspace.blockedZone)
+        return {
+          ok: false as const,
+          error: 'Целта попада в забранена въздушна зона',
+          status: 409 as const,
+          zone: airspace.blockedZone,
+        }
+
       const [drone] = await tx<{ id: number; name: string; base_lat: number; base_lon: number }[]>`
         SELECT d.*
         FROM drones d
@@ -264,6 +427,7 @@ export default async function droneRoutes(app: FastifyInstance) {
       `
       if (!drone) return { ok: false as const, error: 'Няма свободна водоноска в момента.', status: 409 as const }
 
+      assertTransition('idle', 'en_route')
       const delta = 0.005
       const missionPoly = `POLYGON((
         ${alert.lon - delta} ${alert.lat - delta},
@@ -283,17 +447,40 @@ export default async function droneRoutes(app: FastifyInstance) {
       `
       if (!updated) throw new Error('Failed to update dispatched drone')
       await tx`UPDATE tower_alerts SET drone_tanker_id = ${drone.id}, updated_at = NOW() WHERE id = ${tower_alert_id}`
+      const [mission] = await tx<{ id: number }[]>`
+        INSERT INTO drone_missions (drone_id, tower_alert_id, status)
+        VALUES (${drone.id}, ${tower_alert_id}, 'dispatched')
+        RETURNING id
+      `
+      if (!mission) throw new Error('Failed to create drone mission')
       await tx`
         INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
         VALUES (${actor.id}, ${actor.email}, 'dispatch_drone', ${String(drone.id)},
           ${sql.json({ drone_type: 'tanker', tower_alert_id })})
       `
-      return { ok: true as const, drone: updated, baseLat: drone.base_lat, baseLon: drone.base_lon, targetLat: alert.lat, targetLon: alert.lon }
+      return {
+        ok: true as const,
+        drone: updated,
+        missionId: mission.id,
+        warnings: airspace.warnings,
+        baseLat: drone.base_lat,
+        baseLon: drone.base_lon,
+        targetLat: alert.lat,
+        targetLon: alert.lon,
+      }
     })
-    if (!result.ok) return reply.status(result.status).send({ error: result.error })
+    if (!result.ok)
+      return reply.status(result.status).send({
+        error: result.error,
+        ...('zone' in result ? { zone: result.zone } : {}),
+      })
     publishDroneStatus(result.drone.id, result.drone.status, result.baseLat, result.baseLon)
-    startDroneAnimation(result.drone.id, result.baseLat, result.baseLon, result.targetLat, result.targetLon, 'tanker', app)
-    return { drone: result.drone, message: `${result.drone.name} изпратена към пожар #${tower_alert_id}` }
+    startDroneAnimation(result.drone.id, result.baseLat, result.baseLon, result.targetLat, result.targetLon, 'tanker', app, result.missionId)
+    return {
+      drone: result.drone,
+      message: `${result.drone.name} изпратена към пожар #${tower_alert_id}`,
+      ...(result.warnings.length ? { warnings: result.warnings } : {}),
+    }
   })
 
   // ── PATCH /:id/status ────────────────────────────────────────────────────
@@ -309,28 +496,17 @@ export default async function droneRoutes(app: FastifyInstance) {
     if (!parsed.success) return reply.status(400).send({ error: 'Невалиден статус' })
     const { status, current_lat, current_lon } = parsed.data
 
-    // State machine: idle → en_route
-    //                en_route → inspecting | firefighting | returning
-    //                inspecting | firefighting → returning
-    //                returning → idle
-    //                Диспечерът може да принуди връщане (всеки статуси → idle)
-    const ALLOWED: Record<string, string[]> = {
-      idle:        ['en_route'],
-      en_route:    ['inspecting', 'firefighting', 'returning', 'idle'],
-      inspecting:  ['returning', 'idle'],
-      firefighting:['returning', 'idle'],
-      returning:   ['idle'],
-    }
-
     const updated = await sql.begin(async tx => {
-      const [current] = await tx<{ id: number; status: string }[]>`
+      const [current] = await tx<{ id: number; status: DroneStatus }[]>`
         SELECT id, status FROM drones WHERE id = ${id} FOR UPDATE
       `
       if (!current) return { ok: false as const, error: 'Дронът не е намерен', code: 404 as const }
-      if (!ALLOWED[current.status]?.includes(status))
-        return { ok: false as const,
-          error: `Преходът ${current.status} → ${status} не е позволен`,
-          code: 409 as const }
+      try {
+        assertTransition(current.status, status)
+      } catch (error) {
+        if (!(error instanceof DroneTransitionError)) throw error
+        return { ok: false as const, error: error.message, code: 409 as const }
+      }
 
       const [drone] = await tx`
         UPDATE drones SET
@@ -388,7 +564,8 @@ export function startDroneAnimation(
   baseLat: number, baseLon: number,
   targetLat: number, targetLon: number,
   type: 'recon' | 'tanker',
-  app: FastifyInstance
+  app: FastifyInstance,
+  missionId?: number,
 ) {
   const MOVE_STEPS = 30
   const MISSION_DURATION = 8000  // ms на мисия
@@ -417,32 +594,72 @@ export function startDroneAnimation(
       app.log.error({ err, droneId }, 'Грешка при обновяване позицията на дрона')
     }
 
+    if (step === 1 && missionId) {
+      try {
+        await sql`
+          UPDATE drone_missions
+          SET status = 'en_route', updated_at = NOW()
+          WHERE id = ${missionId} AND status = 'dispatched'
+        `
+      } catch (err) {
+        app.log.error({ err, droneId, missionId }, 'Грешка при промяна статуса на мисията')
+      }
+    }
+
     if (step >= MOVE_STEPS) {
       clearInterval(phase1)
       const missionStatus = type === 'recon' ? 'inspecting' : 'firefighting'
+      assertTransition('en_route', missionStatus)
       // Пристигна — сменяме статуса
       try {
-        const [updated] = await sql`
-          UPDATE drones SET status = ${missionStatus}, updated_at = NOW()
-          WHERE id = ${droneId}
-          RETURNING id
-        `
-        if (updated) publishDroneStatus(droneId, missionStatus, targetLat, targetLon)
+        const arrived = await sql.begin(async tx => {
+          const [updated] = await tx`
+            UPDATE drones SET status = ${missionStatus}, updated_at = NOW()
+            WHERE id = ${droneId} AND status = 'en_route'
+            RETURNING id
+          `
+          if (!updated) return false
+          if (missionId) {
+            await tx`
+              UPDATE drone_missions
+              SET status = 'on_station', updated_at = NOW()
+              WHERE id = ${missionId}
+            `
+          }
+          return true
+        })
+        if (!arrived) return
+        publishDroneStatus(droneId, missionStatus, targetLat, targetLon)
       } catch (err) {
         app.log.error({ err, droneId }, 'Грешка при промяна статуса на дрона')
+        return
       }
 
       // Фаза 2: мисия на целта
       setTimeout(async () => {
+        assertTransition(missionStatus, 'returning')
         try {
-          const [updated] = await sql`
-            UPDATE drones SET status = 'returning', updated_at = NOW()
-            WHERE id = ${droneId}
-            RETURNING id
-          `
-          if (updated) publishDroneStatus(droneId, 'returning', targetLat, targetLon)
+          const startedReturn = await sql.begin(async tx => {
+            const [updated] = await tx`
+              UPDATE drones SET status = 'returning', updated_at = NOW()
+              WHERE id = ${droneId} AND status = ${missionStatus}
+              RETURNING id
+            `
+            if (!updated) return false
+            if (missionId) {
+              await tx`
+                UPDATE drone_missions
+                SET status = 'returning', updated_at = NOW()
+                WHERE id = ${missionId}
+              `
+            }
+            return true
+          })
+          if (!startedReturn) return
+          publishDroneStatus(droneId, 'returning', targetLat, targetLon)
         } catch (err) {
           app.log.error({ err, droneId }, 'Грешка при промяна статуса на дрона')
+          return
         }
         let retStep = 0
         // Фаза 3: en_route обратно към базата
@@ -467,15 +684,27 @@ export function startDroneAnimation(
 
           if (retStep >= MOVE_STEPS) {
             clearInterval(phase3)
+            assertTransition('returning', 'idle')
             // Прибрал се — idle
-            void sql`
-              UPDATE drones SET
-                status = 'idle', tower_alert_id = NULL, citizen_alert_id = NULL,
-                mission_polygon = NULL, updated_at = NOW()
-              WHERE id = ${droneId}
-              RETURNING id
-            `.then(([updated]) => {
-              if (updated) publishDroneStatus(droneId, 'idle', baseLat, baseLon)
+            void sql.begin(async tx => {
+              const [updated] = await tx`
+                UPDATE drones SET
+                  status = 'idle', tower_alert_id = NULL, citizen_alert_id = NULL,
+                  mission_polygon = NULL, updated_at = NOW()
+                WHERE id = ${droneId} AND status = 'returning'
+                RETURNING id
+              `
+              if (!updated) return false
+              if (missionId) {
+                await tx`
+                  UPDATE drone_missions
+                  SET status = 'completed', updated_at = NOW()
+                  WHERE id = ${missionId}
+                `
+              }
+              return true
+            }).then(completed => {
+              if (completed) publishDroneStatus(droneId, 'idle', baseLat, baseLon)
             }).catch(err => { app.log.error({ err, droneId }, 'Грешка при приключване на мисията') })
           }
         }, 1000)

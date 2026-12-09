@@ -12,6 +12,7 @@ const PUSH_SUBSCRIPTIONS_MIGRATION = '007_push_subscriptions'
 const VOLUNTEER_MISSIONS_MIGRATION = '008_volunteer_missions'
 const AIRSPACE_DRONE_MISSIONS_MIGRATION = '009_airspace_drone_missions'
 const TOWER_TELEMETRY_MIGRATION = '010_tower_telemetry'
+const DISPATCH_AIRSPACE_MISSION_LINKS_MIGRATION = '011_dispatch_airspace_mission_links'
 
 export async function runMigrations(database: Sql = sql) {
   await database.begin(async tx => {
@@ -316,6 +317,33 @@ export async function runMigrations(database: Sql = sql) {
     await tx`ALTER TABLE watch_towers ADD COLUMN IF NOT EXISTS hardware_eui TEXT`
     await tx`ALTER TABLE watch_towers ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ`
     await tx`INSERT INTO schema_migrations (version) VALUES (${TOWER_TELEMETRY_MIGRATION})`
+  })
+
+  await database.begin(async tx => {
+    const [migration] = await tx<{ version: string }[]>`
+      SELECT version FROM schema_migrations WHERE version = ${DISPATCH_AIRSPACE_MISSION_LINKS_MIGRATION}
+    `
+    if (migration) return
+
+    await tx`ALTER TABLE airspace_zones DROP CONSTRAINT IF EXISTS airspace_zones_zone_type_check`
+    await tx`
+      ALTER TABLE airspace_zones
+      ADD CONSTRAINT airspace_zones_zone_type_check
+      CHECK (zone_type IN (
+        'restricted', 'prohibited', 'danger', 'no_fly',
+        'NOTAM_ACTIVE', 'GVA_RESTRICTED', 'NATURA2000'
+      ))
+    `
+    await tx`
+      ALTER TABLE drone_missions
+      ADD COLUMN IF NOT EXISTS tower_alert_id INT REFERENCES tower_alerts(id)
+    `
+    await tx`
+      CREATE INDEX IF NOT EXISTS drone_missions_tower_alert_idx
+      ON drone_missions (tower_alert_id)
+      WHERE tower_alert_id IS NOT NULL
+    `
+    await tx`INSERT INTO schema_migrations (version) VALUES (${DISPATCH_AIRSPACE_MISSION_LINKS_MIGRATION})`
   })
 }
 
