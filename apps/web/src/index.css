@@ -117,6 +117,10 @@ body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--t
 .mode-tabs button.active-replay { background: #ea580c; border-color: #ea580c; }
 .mode-tabs button.active-simulate { background: #dc2626; border-color: #dc2626; }
 .mode-tabs button:hover:not(.active) { border-color: var(--primary); color: var(--primary); }
+.realtime-status { display: flex; align-items: center; justify-content: center; gap: 0.4rem; font-size: 0.72rem; color: var(--muted); }
+.realtime-status-live { color: #22c55e; }
+.realtime-status-offline { color: var(--extreme); }
+.realtime-status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .toolbar-section { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; justify-content: center; }
 .toolbar-label { display: flex; align-items: center; gap: 0.3rem; font-size: 0.8rem; color: var(--muted); }
 .icon-heading { display: inline-flex; align-items: center; gap: 0.4rem; }

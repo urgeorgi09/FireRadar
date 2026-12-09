@@ -5,7 +5,9 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import axios from 'axios'
 import { useAuth } from '../hooks/authContext'
 import { useTheme } from '../hooks/useTheme'
+import { useRealtimeSocket } from '../hooks/useRealtimeSocket'
 import { Icon } from '../components/Icon'
+import { ALERT_STATUS_LABEL, label } from '@fireradar/shared'
 
 const RISK_COLORS: Record<string, string> = {
   low:      '#22c55e',
@@ -18,8 +20,39 @@ const RISK_BG: Record<string, string> = {
 }
 
 const REPLAY_START_DATE = '2024-01-01'
+const CAMERA_VIEW_RADIUS_METERS = 500
+const CAMERA_VIEW_HALF_ANGLE_DEGREES = 22.5
+const EARTH_RADIUS_METERS = 6_371_008.8
 
 type Mode = 'live' | 'replay' | 'simulate'
+
+function cameraViewCone(lon: number, lat: number, heading: number) {
+  const angularDistance = CAMERA_VIEW_RADIUS_METERS / EARTH_RADIUS_METERS
+  const latitude = lat * Math.PI / 180
+  const longitude = lon * Math.PI / 180
+  const coordinates: [number, number][] = [[lon, lat]]
+
+  for (let step = 0; step <= 12; step++) {
+    const bearing = (heading - CAMERA_VIEW_HALF_ANGLE_DEGREES +
+      step * CAMERA_VIEW_HALF_ANGLE_DEGREES / 6) * Math.PI / 180
+    const destinationLat = Math.asin(
+      Math.sin(latitude) * Math.cos(angularDistance) +
+      Math.cos(latitude) * Math.sin(angularDistance) * Math.cos(bearing),
+    )
+    const destinationLon = longitude + Math.atan2(
+      Math.sin(bearing) * Math.sin(angularDistance) * Math.cos(latitude),
+      Math.cos(angularDistance) - Math.sin(latitude) * Math.sin(destinationLat),
+    )
+    coordinates.push([destinationLon * 180 / Math.PI, destinationLat * 180 / Math.PI])
+  }
+  coordinates.push([lon, lat])
+
+  return {
+    type: 'Feature' as const,
+    geometry: { type: 'Polygon' as const, coordinates: [coordinates] },
+    properties: {},
+  }
+}
 
 export default function MapPage() {
   const mapRef      = useRef<HTMLDivElement>(null)
@@ -33,6 +66,7 @@ export default function MapPage() {
   const markersRef  = useRef<maplibregl.Marker[]>([])
   const queryClient = useQueryClient()
   const { role } = useAuth()
+  const realtimeStatus = useRealtimeSocket(role)
   const { theme } = useTheme()
   const activeReplayDateRef = useRef('')
 
@@ -76,7 +110,7 @@ export default function MapPage() {
   const { data: liveCells, isError: liveError } = useQuery({
     queryKey: ['cells'],
     queryFn: () => axios.get('/api/risk/cells').then(r => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: realtimeStatus === 'live' ? false : 120_000,
     enabled: mode === 'live',
     staleTime: 30_000,
   })
@@ -119,7 +153,7 @@ export default function MapPage() {
     queryKey: ['live-fires'],
     queryFn: () => axios.get('/api/risk/fires/recent').then(r => r.data),
     enabled: mode === 'live',
-    refetchInterval: 5 * 60 * 1000,
+    refetchInterval: realtimeStatus === 'live' ? false : 10 * 60 * 1000,
     staleTime: 60 * 1000,
   })
 
@@ -137,7 +171,7 @@ export default function MapPage() {
     queryKey: ['alerts-map'],
     queryFn: () => axios.get('/api/alerts').then(r => r.data),
     enabled: role === 'dispatcher' || role === 'admin',
-    refetchInterval: 30_000,
+    refetchInterval: realtimeStatus === 'live' ? false : 60_000,
   })
 
   const cells = mode === 'live' ? liveCells : mode === 'replay' ? replayCells : liveCells
@@ -476,6 +510,42 @@ export default function MapPage() {
   useEffect(() => {
     const map = mapInstance.current
     if (!map || !alerts) return
+
+    const cones = {
+      type: 'FeatureCollection',
+      features: alerts.flatMap((alert: any) => {
+        if (alert.camera_heading_deg == null) return []
+        const lon = Number(alert.lon)
+        const lat = Number(alert.lat)
+        const heading = Number(alert.camera_heading_deg)
+        if (!Number.isFinite(lon) || !Number.isFinite(lat) ||
+            !Number.isFinite(heading) || heading < 0 || heading > 360) return []
+        return [cameraViewCone(lon, lat, heading)]
+      }),
+    }
+    const updateCones = () => {
+      const source = map.getSource('alert-views') as maplibregl.GeoJSONSource | undefined
+      if (source) {
+        source.setData(cones as any)
+        return
+      }
+      map.addSource('alert-views', { type: 'geojson', data: cones as any })
+      map.addLayer({
+        id: 'alert-views-fill',
+        type: 'fill',
+        source: 'alert-views',
+        paint: { 'fill-color': '#f97316', 'fill-opacity': 0.2 },
+      })
+      map.addLayer({
+        id: 'alert-views-outline',
+        type: 'line',
+        source: 'alert-views',
+        paint: { 'line-color': '#f97316', 'line-width': 1.5, 'line-opacity': 0.7 },
+      })
+    }
+    if (map.isStyleLoaded()) updateCones()
+    else map.once('load', updateCones)
+
     markersRef.current.forEach(m => m.remove())
     markersRef.current = []
     for (const a of alerts) {
@@ -496,7 +566,7 @@ export default function MapPage() {
       }
       const meta = document.createElement('p')
       meta.style.cssText = 'font-size:0.75rem;color:#94a3b8'
-      meta.textContent = `${new Date(a.created_at).toLocaleString('bg-BG')} · ${a.status}`
+      meta.textContent = `${new Date(a.created_at).toLocaleString('bg-BG')} · ${label(ALERT_STATUS_LABEL, a.status)}`
       container.appendChild(meta)
 
       const marker = new maplibregl.Marker({ element: el })
@@ -504,6 +574,9 @@ export default function MapPage() {
         .setPopup(new maplibregl.Popup({ offset: 10 }).setDOMContent(container))
         .addTo(map)
       markersRef.current.push(marker)
+    }
+    return () => {
+      map.off('load', updateCones)
     }
   }, [alerts, theme])
 
@@ -645,6 +718,14 @@ export default function MapPage() {
           <button className={mode === 'simulate' ? 'active active-simulate' : ''} onClick={() => switchMode('simulate')}>
             <Icon name="flame" size={15} /> Симулация
           </button>
+        </div>
+        <div className={`realtime-status realtime-status-${realtimeStatus}`} role="status" aria-live="polite">
+          <span className="realtime-status-dot" />
+          {realtimeStatus === 'live'
+            ? 'На живо · WebSocket'
+            : realtimeStatus === 'connecting'
+              ? 'Връзка… · WebSocket'
+              : 'Офлайн · WebSocket'}
         </div>
 
         {/* Replay controls */}

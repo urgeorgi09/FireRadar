@@ -22,6 +22,27 @@ export const DRONE_STATUS_LABEL: Record<string, string> = {
   returning:    'Връща се',
 }
 
+// Статуси на мисии с дрон
+export const DRONE_MISSION_STATUS_LABEL: Record<string, string> = {
+  queued:           'На опашка',
+  dispatched:       'Изпратена',
+  en_route:         'В движение',
+  on_station:       'На позиция',
+  returning:        'Връща се',
+  completed:        'Завършена',
+  aborted_override: 'Прекъсната от диспечер',
+  failed:           'Неуспешна',
+}
+
+// Статуси на доброволчески мисии
+export const VOLUNTEER_MISSION_STATUS_LABEL: Record<string, string> = {
+  assigned:  'Възложена',
+  en_route:  'На път',
+  on_scene:  'На място',
+  completed: 'Завършена',
+  aborted:   'Прекратена',
+}
+
 // Действия от журнала (audit log) — за AdminPage
 export const AUDIT_ACTION_LABEL: Record<string, string> = {
   change_role:          'Промяна на роля',
@@ -45,6 +66,9 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
 export const ROLE_LABEL: Record<string, string> = {
   admin:      'Администратор',
   dispatcher: 'Диспечер',
+  observer:   'Наблюдател / Хижар',
+  pilot:      'БЛА оператор',
+  volunteer:  'Доброволец',
   citizen:    'Гражданин',
 }
 
