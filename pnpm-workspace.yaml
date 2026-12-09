@@ -1,8 +1,10 @@
 packages:
   - "apps/*"
   - "packages/*"
+  - "e2e"
 
 onlyBuiltDependencies:
   - bcrypt
   - esbuild
   - onnxruntime-node
+  - playwright

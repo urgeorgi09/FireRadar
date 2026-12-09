@@ -11,19 +11,28 @@ const ROLE_BG: Record<string, string> = ROLE_LABEL
 export default function AdminPage() {
   const { role } = useAuth()
   const qc = useQueryClient()
-  const [activeTab, setActiveTab] = useState<'users' | 'audit' | 'stats' | 'sensors'>('users')
+  const [activeTab, setActiveTab] = useState<'users' | 'audit' | 'stats' | 'sensors' | 'verify'>('users')
   const [simMsg, setSimMsg]       = useState('')
-  const tabs: { id: 'users' | 'audit' | 'stats' | 'sensors'; label: string; icon: IconName }[] = [
-    { id: 'users', label: 'Потребители', icon: 'users' },
-    { id: 'audit', label: 'Журнал', icon: 'file-list' },
-    { id: 'stats', label: 'Статистика', icon: 'chart' },
-    { id: 'sensors', label: 'Сензори', icon: 'radio' },
+  const [rejectTarget, setRejectTarget] = useState<{ type: 'volunteer' | 'operator'; userId: number; email: string } | null>(null)
+  const [rejectReason, setRejectReason] = useState('')
+  const tabs: { id: 'users' | 'audit' | 'stats' | 'sensors' | 'verify'; label: string; icon: IconName }[] = [
+    { id: 'users',  label: 'Потребители',       icon: 'users' },
+    { id: 'verify', label: 'Верификация',        icon: 'check' },
+    { id: 'audit',  label: 'Журнал',             icon: 'file-list' },
+    { id: 'stats',  label: 'Статистика',         icon: 'chart' },
+    { id: 'sensors',label: 'Сензори',            icon: 'radio' },
   ]
 
   const { data: users,  isLoading: usersLoading  } = useQuery({ queryKey: ['admin-users'],  queryFn: () => axios.get('/api/admin/users').then(r => r.data), enabled: role === 'admin' })
   const { data: audit,  isLoading: auditLoading  } = useQuery({ queryKey: ['admin-audit'],  queryFn: () => axios.get('/api/admin/audit?limit=30').then(r => r.data), enabled: role === 'admin' && activeTab === 'audit' })
   const { data: stats,  isLoading: statsLoading  } = useQuery({ queryKey: ['admin-stats'],  queryFn: () => axios.get('/api/admin/stats').then(r => r.data), enabled: role === 'admin' && activeTab === 'stats', refetchInterval: 30000 })
   const { data: towers } = useQuery({ queryKey: ['towers'],       queryFn: () => axios.get('/api/towers').then(r => r.data), enabled: role === 'admin' })
+  const { data: pending, isLoading: pendingLoading } = useQuery({
+    queryKey: ['admin-pending-verifications'],
+    queryFn: () => axios.get('/api/admin/pending-verifications').then(r => r.data),
+    enabled: role === 'admin' && activeTab === 'verify',
+    refetchInterval: 30000,
+  })
 
   const changeRole = useMutation({
     mutationFn: ({ id, role: r }: { id: number; role: string }) =>
@@ -35,6 +44,18 @@ export default function AdminPage() {
     mutationFn: ({ id, active }: { id: number; active: boolean }) =>
       axios.patch(`/api/admin/users/${id}/status`, { active }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-users'] }),
+  })
+
+  const verifyVolunteer = useMutation({
+    mutationFn: ({ userId, is_verified }: { userId: number; is_verified: boolean }) =>
+      axios.patch(`/api/admin/verify/volunteers/${userId}`, { is_verified }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-pending-verifications'] }),
+  })
+
+  const verifyOperator = useMutation({
+    mutationFn: ({ userId, is_verified }: { userId: number; is_verified: boolean }) =>
+      axios.patch(`/api/admin/verify/drone-operators/${userId}`, { is_verified }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-pending-verifications'] }),
   })
 
   const simulateSensor = useMutation({
@@ -54,6 +75,7 @@ export default function AdminPage() {
   )
 
   return (
+    <>
     <div className="alerts-page" style={{ maxWidth: 960 }}>
       <h2 className="icon-heading"><Icon name="settings" /> Администраторски панел</h2>
 
@@ -123,6 +145,68 @@ export default function AdminPage() {
         </div>
       )}
 
+      {/* Верификация */}
+      {activeTab === 'verify' && (
+        <div>
+          <h3 style={{ marginBottom: '0.75rem' }}>Верификация (ЗЗБ и ГВА)</h3>
+          {pendingLoading && <p style={{ color: 'var(--muted)' }}>Зареждане…</p>}
+
+          {!pendingLoading && !pending?.volunteers?.length && !pending?.operators?.length && (
+            <p style={{ color: 'var(--muted)' }}>Няма чакащи верификации</p>
+          )}
+
+          {(pending?.volunteers ?? []).length > 0 && (
+            <>
+              <p style={{ fontSize: '0.78rem', color: 'var(--muted)', marginBottom: '0.5rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Доброволци (ЗЗБ)</p>
+              {(pending.volunteers as any[]).map((v: any) => (
+                <div key={v.user_id} className="card" style={{ marginBottom: '0.5rem', padding: '0.75rem 1rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    <div>
+                      <strong>{v.email}</strong>
+                      {v.formation_name && <span style={{ marginLeft: '0.5rem', fontSize: '0.8rem', color: 'var(--muted)' }}>{v.formation_name}</span>}
+                      {v.zzb_certificate_no && <span style={{ marginLeft: '0.5rem', fontSize: '0.78rem', color: 'var(--primary)' }}>ЗЗБ: {v.zzb_certificate_no}</span>}
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.4rem' }}>
+                      <button className="btn-sm btn-confirm" onClick={() => verifyVolunteer.mutate({ userId: v.user_id, is_verified: true })}>
+                        <Icon name="check" size={14} /> Одобри
+                      </button>
+                      <button className="btn-sm btn-dismiss" onClick={() => { setRejectTarget({ type: 'volunteer', userId: v.user_id, email: v.email }); setRejectReason('') }}>
+                        <Icon name="x" size={14} /> Откажи
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </>
+          )}
+
+          {(pending?.operators ?? []).length > 0 && (
+            <>
+              <p style={{ fontSize: '0.78rem', color: 'var(--muted)', marginBottom: '0.5rem', marginTop: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>БЛА оператори (ГВА)</p>
+              {(pending.operators as any[]).map((op: any) => (
+                <div key={op.user_id} className="card" style={{ marginBottom: '0.5rem', padding: '0.75rem 1rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    <div>
+                      <strong>{op.email}</strong>
+                      {op.gva_operator_id && <span style={{ marginLeft: '0.5rem', fontSize: '0.78rem', color: 'var(--primary)' }}>ГВА: {op.gva_operator_id}</span>}
+                      {op.pilot_license_cat && <span style={{ marginLeft: '0.5rem', fontSize: '0.78rem', color: 'var(--muted)' }}>Кат. {op.pilot_license_cat}</span>}
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.4rem' }}>
+                      <button className="btn-sm btn-confirm" onClick={() => verifyOperator.mutate({ userId: op.user_id, is_verified: true })}>
+                        <Icon name="check" size={14} /> Одобри
+                      </button>
+                      <button className="btn-sm btn-dismiss" onClick={() => { setRejectTarget({ type: 'operator', userId: op.user_id, email: op.email }); setRejectReason('') }}>
+                        <Icon name="x" size={14} /> Откажи
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+
       {/* Статистика */}
       {activeTab === 'stats' && (
         <div>
@@ -141,10 +225,13 @@ export default function AdminPage() {
               ['Потвърдени', stats.confirmed_alerts],
               ['Сигнали от кули', stats.tower_alerts],
               ['Активни дронове', stats.active_drones],
-            ].map(([label, val]) => (
-              <div key={label as string} className="stat-box">
+              ['Push абонати', stats.push_subscribers],
+              ['Чакащи доброволци', stats.pending_volunteers],
+              ['Чакащи оператори', stats.pending_operators],
+            ].map(([lbl, val]) => (
+              <div key={lbl as string} className="stat-box">
                 <span>{val ?? '—'}</span>
-                <label>{label}</label>
+                <label>{lbl}</label>
               </div>
             ))}
           </div>
@@ -200,5 +287,47 @@ Body: {
         </div>
       )}
     </div>
+
+    {/* Reject модал */}
+    {rejectTarget && (
+      <div className="ops-modal-overlay" role="dialog" aria-modal="true" aria-label="Откажи верификация">
+        <div className="ops-modal">
+          <div className="ops-modal-header">
+            <strong>Откажи верификация</strong>
+            <button className="btn-sm btn-dismiss" onClick={() => setRejectTarget(null)}><Icon name="x" size={14} /></button>
+          </div>
+          <p style={{ fontSize: '0.85rem', marginBottom: '0.5rem' }}>
+            {rejectTarget.email}
+          </p>
+          <label style={{ fontSize: '0.82rem', color: 'var(--muted)', display: 'block', marginBottom: '0.5rem' }}>
+            Причина (незадължителна)
+            <textarea
+              className="ops-modal-input"
+              style={{ minHeight: '64px', resize: 'vertical', marginTop: '0.3rem' }}
+              value={rejectReason}
+              onChange={e => setRejectReason(e.target.value)}
+              placeholder="напр. Невалиден сертификат…"
+              maxLength={500}
+            />
+          </label>
+          <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
+            <button className="btn-sm btn-dismiss" onClick={() => setRejectTarget(null)}>Отказ</button>
+            <button
+              className="btn-sm btn-abort"
+              onClick={() => {
+                if (rejectTarget.type === 'volunteer')
+                  verifyVolunteer.mutate({ userId: rejectTarget.userId, is_verified: false })
+                else
+                  verifyOperator.mutate({ userId: rejectTarget.userId, is_verified: false })
+                setRejectTarget(null)
+              }}
+            >
+              <Icon name="x" size={14} /> Потвърди отказ
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+    </>
   )
 }

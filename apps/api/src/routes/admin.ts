@@ -223,6 +223,28 @@ export default async function adminRoutes(app: FastifyInstance) {
     `
   })
 
+  // ── Чакащи верификации ───────────────────────────────────────────────────
+
+  app.get('/pending-verifications', async () => {
+    const volunteers = await sql`
+      SELECT vp.user_id, u.email, vp.formation_name, vp.zzb_certificate_no,
+             vp.is_verified, vp.verified_at
+      FROM volunteer_profiles vp
+      JOIN users u ON u.id = vp.user_id
+      WHERE NOT vp.is_verified
+      ORDER BY vp.user_id
+    `
+    const operators = await sql`
+      SELECT dop.user_id, u.email, dop.gva_operator_id, dop.pilot_license_cat,
+             dop.license_expires_at, dop.is_verified
+      FROM drone_operators dop
+      JOIN users u ON u.id = dop.user_id
+      WHERE NOT dop.is_verified
+      ORDER BY dop.user_id
+    `
+    return { volunteers, operators }
+  })
+
   // ── Системна статистика ──────────────────────────────────────────────────
 
   app.get('/stats', async () => {
@@ -237,7 +259,10 @@ export default async function adminRoutes(app: FastifyInstance) {
         (SELECT COUNT(*) FROM alerts WHERE status='confirmed')   AS confirmed_alerts,
         (SELECT COUNT(*) FROM tower_alerts)                      AS tower_alerts,
         (SELECT COUNT(*) FROM drones WHERE status != 'idle')     AS active_drones,
-        (SELECT MAX(created_at) FROM risk_forecasts)             AS last_forecast_at
+        (SELECT MAX(created_at) FROM risk_forecasts)             AS last_forecast_at,
+        (SELECT COUNT(*) FROM push_subscriptions WHERE is_active) AS push_subscribers,
+        (SELECT COUNT(*) FROM volunteer_profiles WHERE NOT is_verified) AS pending_volunteers,
+        (SELECT COUNT(*) FROM drone_operators WHERE NOT is_verified)    AS pending_operators
     `
     return stats
   })
