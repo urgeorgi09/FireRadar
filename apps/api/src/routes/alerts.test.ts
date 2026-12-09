@@ -189,6 +189,7 @@ describe('public alert route', () => {
             id: 8, lat: 42.6, lon: 23.3, drone_recon_id: 4,
             status: 'pending', created_at: new Date('2026-12-01T10:00:00.000Z'),
           }]
+        if (statement.includes('INSERT INTO drone_missions')) return [{ id: 25 }]
         return []
       }),
     )
@@ -204,6 +205,7 @@ describe('public alert route', () => {
     expect(statements.some(statement => statement.includes('UPDATE drones'))).toBe(true)
     expect(startDroneAnimation).toHaveBeenCalledWith(
       4, 42.65, 23.28, 42.6, 23.3, 'recon', expect.objectContaining({ log: expect.any(Object) }),
+      25,
     )
   })
 

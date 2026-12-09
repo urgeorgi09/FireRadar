@@ -11,12 +11,19 @@ import type { TransactionSql } from 'postgres'
 import { z } from 'zod'
 import sql from '../db/client.js'
 import { requireActiveUser } from '../services/authorization.js'
-import { assertTransition, DroneTransitionError, type DroneStatus } from '../services/droneStateMachine.js'
+import {
+  assertTransition,
+  DroneTransitionError,
+  type DroneMissionStatus,
+  type DroneStatus,
+} from '../services/droneStateMachine.js'
+import { bridgeClient as defaultBridgeClient, type BridgeClient } from '../services/bridgeClient.js'
 import { realtimeBus } from '../services/realtimeBus.js'
 
 type DispatchActor = { id: number; email: string }
 type AirspaceZone = { id: number; name: string; zone_type: string }
 type DispatchTarget = { lat: number; lon: number; type: 'tower_alert' | 'citizen_alert'; id: number }
+type DroneRouteOptions = { bridgeClient?: BridgeClient }
 
 const BLOCKING_AIRSPACE_TYPES = ['NOTAM_ACTIVE', 'GVA_RESTRICTED'] as const
 
@@ -69,8 +76,216 @@ function publishDroneStatus(id: number, status: string, lat: number | null, lon:
   realtimeBus.publish('ops', { type: 'drone.status.updated', id, status, lat, lon })
 }
 
-export default async function droneRoutes(app: FastifyInstance) {
-  app.addHook('preHandler', requireActiveUser(['dispatcher', 'admin']))
+export default async function droneRoutes(app: FastifyInstance, options: DroneRouteOptions = {}) {
+  const bridge = options.bridgeClient ?? defaultBridgeClient
+  app.addHook('preHandler', (req, reply) => {
+    const isAbortRoute = req.routeOptions.url?.endsWith('/missions/:id/abort')
+      || /(?:^|\/)missions\/[^/?]+\/abort(?:\?|$)/.test(req.url)
+    const roles = isAbortRoute
+      ? ['dispatcher', 'admin', 'pilot'] as const
+      : ['dispatcher', 'admin'] as const
+    return requireActiveUser(roles)(req, reply)
+  })
+
+  app.post('/missions/:id/abort', async (req, reply) => {
+    const { id } = req.params as { id: string }
+    const missionId = Number(id)
+    if (!Number.isSafeInteger(missionId) || missionId <= 0)
+      return reply.status(400).send({ error: 'Невалиден идентификатор на мисия' })
+    const body = z.object({ reason: z.string().trim().min(10).max(500) }).safeParse(req.body)
+    if (!body.success) return reply.status(400).send({ error: 'Причината трябва да е между 10 и 500 знака' })
+
+    const actor = req.user as { id: number; email: string }
+    const result = await sql.begin(async tx => {
+      const [mission] = await tx<{
+        id: number
+        drone_id: number
+        status: DroneMissionStatus
+        bridge_sync_required: boolean
+      }[]>`
+        SELECT id, drone_id, status, bridge_sync_required
+        FROM drone_missions
+        WHERE id = ${missionId}
+        FOR UPDATE
+      `
+      if (!mission) return { ok: false as const, error: 'Мисията не е намерена', code: 404 as const }
+
+      if (['completed', 'aborted_override', 'failed'].includes(mission.status))
+        return {
+          ok: true as const,
+          changed: false as const,
+          mission,
+          drone: null,
+          isSimulated: false,
+          bridgeSyncRequired: mission.bridge_sync_required,
+        }
+
+      try {
+        assertTransition('drone_mission', mission.status, 'aborted_override')
+      } catch (error) {
+        if (!(error instanceof DroneTransitionError)) throw error
+        return { ok: false as const, error: error.message, code: 409 as const }
+      }
+
+      const [drone] = await tx<{
+        id: number
+        status: DroneStatus
+        is_simulated: boolean
+        sysid: number | null
+        gva_registration_no: string | null
+        current_lat: number | null
+        current_lon: number | null
+        base_lat: number
+        base_lon: number
+      }[]>`
+        SELECT id, status, is_simulated, sysid, gva_registration_no,
+          current_lat, current_lon, base_lat, base_lon
+        FROM drones
+        WHERE id = ${mission.drone_id}
+        FOR UPDATE
+      `
+      if (!drone) return { ok: false as const, error: 'Дронът не е намерен', code: 404 as const }
+
+      if (drone.status !== 'returning') {
+        try {
+          assertTransition(drone.status, 'returning')
+        } catch (error) {
+          if (!(error instanceof DroneTransitionError)) throw error
+          return { ok: false as const, error: error.message, code: 409 as const }
+        }
+      }
+
+      const bridgeSyncRequired = !(drone.is_simulated && !bridge.isConfiguredFor(drone))
+      const [updatedMission] = await tx<{
+        id: number
+        drone_id: number
+        status: DroneMissionStatus
+        bridge_sync_required: boolean
+      }[]>`
+        UPDATE drone_missions
+        SET status = 'aborted_override',
+          override_by = ${actor.id},
+          override_reason = ${body.data.reason},
+          bridge_sync_required = ${bridgeSyncRequired},
+          updated_at = NOW()
+        WHERE id = ${missionId}
+        RETURNING id, drone_id, status, bridge_sync_required
+      `
+      if (!updatedMission) throw new Error('Failed to abort drone mission')
+
+      const [updatedDrone] = await tx<{
+        id: number
+        status: DroneStatus
+        current_lat: number | null
+        current_lon: number | null
+        base_lat: number
+        base_lon: number
+      }[]>`
+        UPDATE drones
+        SET status = 'returning',
+          tower_alert_id = NULL,
+          citizen_alert_id = NULL,
+          mission_polygon = NULL,
+          updated_at = NOW()
+        WHERE id = ${drone.id}
+        RETURNING id, status, current_lat, current_lon, base_lat, base_lon
+      `
+      if (!updatedDrone) throw new Error('Failed to return drone after abort')
+
+      await tx`
+        INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
+        VALUES (
+          ${actor.id}, ${actor.email}, 'drone_mission_aborted', ${String(missionId)},
+          ${sql.json({
+            drone_id: drone.id,
+            from_status: mission.status,
+            to_status: 'aborted_override',
+            override_reason: body.data.reason,
+            bridge_sync_required: bridgeSyncRequired,
+          })}
+        )
+      `
+      return {
+        ok: true as const,
+        changed: true as const,
+        mission: updatedMission,
+        drone: updatedDrone,
+        isSimulated: drone.is_simulated,
+        bridgeSyncRequired,
+      }
+    })
+
+    if (!result.ok) return reply.status(result.code).send({ error: result.error })
+    if (!result.changed)
+      return reply.status(200).send({
+        mission: { id: result.mission.id, status: result.mission.status },
+        bridge_sync_required: result.bridgeSyncRequired,
+        idempotent: true,
+      })
+
+    stopDroneAnimation(missionId)
+    let bridgeSyncRequired = result.bridgeSyncRequired
+    if (!bridgeSyncRequired && result.isSimulated && result.drone) {
+      startAbortReturnAnimation(
+        result.drone.id,
+        missionId,
+        result.drone.current_lat ?? result.drone.base_lat,
+        result.drone.current_lon ?? result.drone.base_lon,
+        result.drone.base_lat,
+        result.drone.base_lon,
+        app,
+      )
+    } else if (result.drone) {
+      let acknowledged = false
+      try {
+        acknowledged = await bridge.abortMission({
+          missionId,
+          droneId: result.drone.id,
+          status: 'aborted_override',
+          isSimulated: result.isSimulated,
+          reason: body.data.reason,
+        })
+      } catch (error) {
+        app.log.error({ error, missionId, droneId: result.drone.id }, 'Грешка при изпращане на abort към моста')
+      }
+      if (acknowledged) {
+        try {
+          await sql.begin(async tx => {
+            const [synced] = await tx`
+              UPDATE drone_missions
+              SET bridge_sync_required = false, updated_at = NOW()
+              WHERE id = ${missionId} AND status = 'aborted_override'
+              RETURNING id
+            `
+            if (!synced) throw new Error('Aborted mission disappeared before bridge ACK was recorded')
+          })
+          bridgeSyncRequired = false
+        } catch (error) {
+          app.log.error({ error, missionId }, 'Abort е приет от моста, но не можа да се запише ACK')
+        }
+      }
+    }
+
+    publishDroneStatus(
+      result.drone.id,
+      result.drone.status,
+      result.drone.current_lat,
+      result.drone.current_lon,
+    )
+    realtimeBus.publish('ops', {
+      type: 'drone.mission.updated',
+      id: missionId,
+      droneId: result.drone.id,
+      status: 'aborted_override',
+      bridgeSyncRequired,
+    })
+    return reply.status(bridgeSyncRequired ? 202 : 200).send({
+      mission: { id: missionId, status: 'aborted_override' },
+      drone: result.drone,
+      bridge_sync_required: bridgeSyncRequired,
+      idempotent: false,
+    })
+  })
 
   // ── GET /drones ──────────────────────────────────────────────────────────
   app.get('/', async () => {
@@ -547,170 +762,322 @@ export default async function droneRoutes(app: FastifyInstance) {
   })
 }
 
-/**
- * Симулира движението на дрон по права линия в три фази:
- *   1. en_route: интерполира позицията от базата към целта за MOVE_STEPS секунди.
- *   2. inspecting/firefighting: стои на целта MISSION_DURATION ms.
- *   3. returning: интерполира обратно към базата.
- *
- * Позициите се записват в базата и се публикуват към оперативния WS канал
- * след успешно завършване на всяка заявка.
- *
- * При грешка в UPDATE (напр. DB рестарт) дронът остава в последната записана
- * позиция, а след API рестарт recoverDrones.ts го връща в idle.
- */
+type DroneTimer = ReturnType<typeof setInterval>
+
+const missionTimers = new Map<number, Set<DroneTimer>>()
+const abortedReturnTimers = new Map<number, Set<DroneTimer>>()
+
+function trackTimer(registry: Map<number, Set<DroneTimer>>, id: number, timer: DroneTimer) {
+  const timers = registry.get(id) ?? new Set<DroneTimer>()
+  timers.add(timer)
+  registry.set(id, timers)
+}
+
+function clearTimers(registry: Map<number, Set<DroneTimer>>, id: number) {
+  const timers = registry.get(id)
+  if (!timers) return
+  for (const timer of timers) {
+    clearInterval(timer)
+    clearTimeout(timer)
+  }
+  registry.delete(id)
+}
+
+export function stopDroneAnimation(missionId: number) {
+  clearTimers(missionTimers, missionId)
+}
+
+function stopAbortedReturn(droneId: number) {
+  clearTimers(abortedReturnTimers, droneId)
+}
+
+function publishMissionStatus(missionId: number, droneId: number, status: string, bridgeSyncRequired = false) {
+  realtimeBus.publish('ops', {
+    type: 'drone.mission.updated',
+    id: missionId,
+    droneId,
+    status,
+    bridgeSyncRequired,
+  })
+}
+
 export function startDroneAnimation(
   droneId: number,
   baseLat: number, baseLon: number,
   targetLat: number, targetLon: number,
   type: 'recon' | 'tanker',
   app: FastifyInstance,
-  missionId?: number,
+  missionId: number,
 ) {
   const MOVE_STEPS = 30
-  const MISSION_DURATION = 8000  // ms на мисия
-
+  const MISSION_DURATION = 8000
   const toTarget = interpolatePath(baseLat, baseLon, targetLat, targetLon, MOVE_STEPS)
-  const toBase   = interpolatePath(targetLat, targetLon, baseLat, baseLon, MOVE_STEPS)
-
   let step = 0
-  // Фаза 1: en_route към целта
+  let phaseOneRunning = false
+
   const phase1 = setInterval(async () => {
-    step++
-    const pos = toTarget[Math.min(step, toTarget.length - 1)]
+    if (phaseOneRunning) return
+    phaseOneRunning = true
     try {
-      const [position] = await sql`
-        UPDATE drones SET
-          current_lat  = ${pos.lat},
-          current_lon  = ${pos.lon},
-          current_geom = ST_SetSRID(ST_MakePoint(${pos.lon}, ${pos.lat}), 4326),
-          updated_at   = NOW()
-        WHERE id = ${droneId}
-        RETURNING id
-      `
-      if (position)
-        realtimeBus.publish('ops', { type: 'drone.position.updated', id: droneId, lat: pos.lat, lon: pos.lon })
-    } catch (err) {
-      app.log.error({ err, droneId }, 'Грешка при обновяване позицията на дрона')
-    }
-
-    if (step === 1 && missionId) {
-      try {
-        await sql`
-          UPDATE drone_missions
-          SET status = 'en_route', updated_at = NOW()
-          WHERE id = ${missionId} AND status = 'dispatched'
+      const position = toTarget[Math.min(step + 1, toTarget.length - 1)]
+      const moved = await sql.begin(async tx => {
+        const [mission] = await tx<{ status: DroneMissionStatus }[]>`
+          SELECT status FROM drone_missions WHERE id = ${missionId} FOR UPDATE
         `
-      } catch (err) {
-        app.log.error({ err, droneId, missionId }, 'Грешка при промяна статуса на мисията')
+        if (!mission) return false
+        if (mission.status === 'dispatched') {
+          assertTransition('drone_mission', mission.status, 'en_route')
+          await tx`
+            UPDATE drone_missions SET status = 'en_route', updated_at = NOW()
+            WHERE id = ${missionId} AND status = 'dispatched'
+          `
+        } else if (mission.status !== 'en_route') {
+          return false
+        }
+        const [updated] = await tx`
+          UPDATE drones SET
+            current_lat = ${position.lat},
+            current_lon = ${position.lon},
+            current_geom = ST_SetSRID(ST_MakePoint(${position.lon}, ${position.lat}), 4326),
+            updated_at = NOW()
+          WHERE id = ${droneId}
+            AND status = 'en_route'
+            AND EXISTS (
+              SELECT 1 FROM drone_missions
+              WHERE id = ${missionId} AND status = 'en_route'
+            )
+          RETURNING id
+        `
+        return Boolean(updated)
+      })
+      if (!moved) {
+        stopDroneAnimation(missionId)
+        return
       }
-    }
 
-    if (step >= MOVE_STEPS) {
-      clearInterval(phase1)
-      const missionStatus = type === 'recon' ? 'inspecting' : 'firefighting'
-      assertTransition('en_route', missionStatus)
-      // Пристигна — сменяме статуса
-      try {
+      step++
+      realtimeBus.publish('ops', { type: 'drone.position.updated', id: droneId, lat: position.lat, lon: position.lon })
+      if (step >= MOVE_STEPS) {
+        clearInterval(phase1)
+        const missionStatus = type === 'recon' ? 'inspecting' : 'firefighting'
         const arrived = await sql.begin(async tx => {
-          const [updated] = await tx`
+          const [mission] = await tx<{ status: DroneMissionStatus }[]>`
+            SELECT status FROM drone_missions WHERE id = ${missionId} FOR UPDATE
+          `
+          if (!mission || mission.status !== 'en_route') return false
+          assertTransition('drone_mission', mission.status, 'on_station')
+          assertTransition('en_route', missionStatus)
+          const [drone] = await tx`
             UPDATE drones SET status = ${missionStatus}, updated_at = NOW()
             WHERE id = ${droneId} AND status = 'en_route'
             RETURNING id
           `
-          if (!updated) return false
-          if (missionId) {
-            await tx`
-              UPDATE drone_missions
-              SET status = 'on_station', updated_at = NOW()
-              WHERE id = ${missionId}
-            `
-          }
+          if (!drone) return false
+          await tx`
+            UPDATE drone_missions SET status = 'on_station', updated_at = NOW()
+            WHERE id = ${missionId} AND status = 'en_route'
+          `
           return true
         })
-        if (!arrived) return
-        publishDroneStatus(droneId, missionStatus, targetLat, targetLon)
-      } catch (err) {
-        app.log.error({ err, droneId }, 'Грешка при промяна статуса на дрона')
-        return
-      }
-
-      // Фаза 2: мисия на целта
-      setTimeout(async () => {
-        assertTransition(missionStatus, 'returning')
-        try {
-          const startedReturn = await sql.begin(async tx => {
-            const [updated] = await tx`
-              UPDATE drones SET status = 'returning', updated_at = NOW()
-              WHERE id = ${droneId} AND status = ${missionStatus}
-              RETURNING id
-            `
-            if (!updated) return false
-            if (missionId) {
-              await tx`
-                UPDATE drone_missions
-                SET status = 'returning', updated_at = NOW()
-                WHERE id = ${missionId}
-              `
-            }
-            return true
-          })
-          if (!startedReturn) return
-          publishDroneStatus(droneId, 'returning', targetLat, targetLon)
-        } catch (err) {
-          app.log.error({ err, droneId }, 'Грешка при промяна статуса на дрона')
+        if (!arrived) {
+          stopDroneAnimation(missionId)
           return
         }
-        let retStep = 0
-        // Фаза 3: en_route обратно към базата
-        const phase3 = setInterval(async () => {
-          retStep++
-          const retPos = toBase[Math.min(retStep, toBase.length - 1)]
-          try {
-            const [position] = await sql`
-              UPDATE drones SET
-                current_lat  = ${retPos.lat},
-                current_lon  = ${retPos.lon},
-                current_geom = ST_SetSRID(ST_MakePoint(${retPos.lon}, ${retPos.lat}), 4326),
-                updated_at   = NOW()
-              WHERE id = ${droneId}
-              RETURNING id
-            `
-            if (position)
-              realtimeBus.publish('ops', { type: 'drone.position.updated', id: droneId, lat: retPos.lat, lon: retPos.lon })
-          } catch (err) {
-            app.log.error({ err, droneId }, 'Грешка при обновяване позицията на дрона')
-          }
+        publishDroneStatus(droneId, missionStatus, targetLat, targetLon)
+        publishMissionStatus(missionId, droneId, 'on_station')
 
-          if (retStep >= MOVE_STEPS) {
-            clearInterval(phase3)
-            assertTransition('returning', 'idle')
-            // Прибрал се — idle
-            void sql.begin(async tx => {
-              const [updated] = await tx`
-                UPDATE drones SET
-                  status = 'idle', tower_alert_id = NULL, citizen_alert_id = NULL,
-                  mission_polygon = NULL, updated_at = NOW()
-                WHERE id = ${droneId} AND status = 'returning'
+        const phase2 = setTimeout(async () => {
+          try {
+            const startedReturn = await sql.begin(async tx => {
+              const [mission] = await tx<{ status: DroneMissionStatus }[]>`
+                SELECT status FROM drone_missions WHERE id = ${missionId} FOR UPDATE
+              `
+              if (!mission || mission.status !== 'on_station') return false
+              assertTransition('drone_mission', mission.status, 'returning')
+              assertTransition(missionStatus, 'returning')
+              const [drone] = await tx`
+                UPDATE drones SET status = 'returning', updated_at = NOW()
+                WHERE id = ${droneId} AND status = ${missionStatus}
                 RETURNING id
               `
-              if (!updated) return false
-              if (missionId) {
-                await tx`
-                  UPDATE drone_missions
-                  SET status = 'completed', updated_at = NOW()
-                  WHERE id = ${missionId}
-                `
-              }
+              if (!drone) return false
+              await tx`
+                UPDATE drone_missions SET status = 'returning', updated_at = NOW()
+                WHERE id = ${missionId} AND status = 'on_station'
+              `
               return true
-            }).then(completed => {
-              if (completed) publishDroneStatus(droneId, 'idle', baseLat, baseLon)
-            }).catch(err => { app.log.error({ err, droneId }, 'Грешка при приключване на мисията') })
+            })
+            if (!startedReturn) {
+              stopDroneAnimation(missionId)
+              return
+            }
+            publishDroneStatus(droneId, 'returning', targetLat, targetLon)
+            publishMissionStatus(missionId, droneId, 'returning')
+
+            const toBase = interpolatePath(targetLat, targetLon, baseLat, baseLon, MOVE_STEPS)
+            let returnStep = 0
+            let returnRunning = false
+            const phase3 = setInterval(async () => {
+              if (returnRunning) return
+              returnRunning = true
+              try {
+                const position = toBase[Math.min(returnStep + 1, toBase.length - 1)]
+                const [updated] = await sql`
+                  UPDATE drones SET
+                    current_lat = ${position.lat},
+                    current_lon = ${position.lon},
+                    current_geom = ST_SetSRID(ST_MakePoint(${position.lon}, ${position.lat}), 4326),
+                    updated_at = NOW()
+                  WHERE id = ${droneId}
+                    AND status = 'returning'
+                    AND EXISTS (
+                      SELECT 1 FROM drone_missions
+                      WHERE id = ${missionId} AND status = 'returning'
+                    )
+                  RETURNING id
+                `
+                if (!updated) {
+                  stopDroneAnimation(missionId)
+                  return
+                }
+                returnStep++
+                realtimeBus.publish('ops', {
+                  type: 'drone.position.updated',
+                  id: droneId,
+                  lat: position.lat,
+                  lon: position.lon,
+                })
+                if (returnStep >= MOVE_STEPS) {
+                  const completed = await sql.begin(async tx => {
+                    const [mission] = await tx<{ status: DroneMissionStatus }[]>`
+                      SELECT status FROM drone_missions WHERE id = ${missionId} FOR UPDATE
+                    `
+                    if (!mission || mission.status !== 'returning') return false
+                    assertTransition('drone_mission', mission.status, 'completed')
+                    assertTransition('returning', 'idle')
+                    const [drone] = await tx`
+                      UPDATE drones SET
+                        status = 'idle',
+                        current_lat = base_lat,
+                        current_lon = base_lon,
+                        current_geom = base_geom,
+                        tower_alert_id = NULL,
+                        citizen_alert_id = NULL,
+                        mission_polygon = NULL,
+                        updated_at = NOW()
+                      WHERE id = ${droneId} AND status = 'returning'
+                      RETURNING id
+                    `
+                    if (!drone) return false
+                    await tx`
+                      UPDATE drone_missions SET status = 'completed', updated_at = NOW()
+                      WHERE id = ${missionId} AND status = 'returning'
+                    `
+                    return true
+                  })
+                  if (completed) {
+                    publishDroneStatus(droneId, 'idle', baseLat, baseLon)
+                    publishMissionStatus(missionId, droneId, 'completed')
+                  }
+                  stopDroneAnimation(missionId)
+                }
+              } catch (error) {
+                app.log.error({ error, droneId, missionId }, 'Грешка при движение на дрона към базата')
+              } finally {
+                returnRunning = false
+              }
+            }, 1000)
+            trackTimer(missionTimers, missionId, phase3)
+          } catch (error) {
+            app.log.error({ error, droneId, missionId }, 'Грешка при промяна статуса на мисията')
           }
-        }, 1000)
-      }, MISSION_DURATION)
+        }, MISSION_DURATION)
+        trackTimer(missionTimers, missionId, phase2)
+      }
+    } catch (error) {
+      app.log.error({ error, droneId, missionId }, 'Грешка при обновяване на мисията на дрона')
+    } finally {
+      phaseOneRunning = false
     }
   }, 1000)
+  trackTimer(missionTimers, missionId, phase1)
+}
+
+function startAbortReturnAnimation(
+  droneId: number,
+  missionId: number,
+  startLat: number,
+  startLon: number,
+  baseLat: number,
+  baseLon: number,
+  app: FastifyInstance,
+) {
+  stopAbortedReturn(droneId)
+  const steps = 30
+  const path = interpolatePath(startLat, startLon, baseLat, baseLon, steps)
+  let step = 0
+  let running = false
+  const timer = setInterval(async () => {
+    if (running) return
+    running = true
+    try {
+      const position = path[Math.min(step + 1, path.length - 1)]
+      const [updated] = await sql`
+        UPDATE drones SET
+          current_lat = ${position.lat},
+          current_lon = ${position.lon},
+          current_geom = ST_SetSRID(ST_MakePoint(${position.lon}, ${position.lat}), 4326),
+          updated_at = NOW()
+        WHERE id = ${droneId}
+          AND status = 'returning'
+          AND EXISTS (
+            SELECT 1 FROM drone_missions
+            WHERE id = ${missionId} AND status = 'aborted_override'
+          )
+        RETURNING id
+      `
+      if (!updated) {
+        stopAbortedReturn(droneId)
+        return
+      }
+      step++
+      realtimeBus.publish('ops', { type: 'drone.position.updated', id: droneId, lat: position.lat, lon: position.lon })
+      if (step >= steps) {
+        const returned = await sql.begin(async tx => {
+          const [mission] = await tx<{ status: DroneMissionStatus }[]>`
+            SELECT status FROM drone_missions WHERE id = ${missionId} FOR UPDATE
+          `
+          if (!mission || mission.status !== 'aborted_override') return false
+          const [drone] = await tx<{ status: DroneStatus }[]>`
+            SELECT status FROM drones WHERE id = ${droneId} FOR UPDATE
+          `
+          if (!drone || drone.status !== 'returning') return false
+          assertTransition(drone.status, 'idle')
+          const [updatedDrone] = await tx`
+            UPDATE drones SET
+              status = 'idle',
+              current_lat = base_lat,
+              current_lon = base_lon,
+              current_geom = base_geom,
+              tower_alert_id = NULL,
+              citizen_alert_id = NULL,
+              mission_polygon = NULL,
+              updated_at = NOW()
+            WHERE id = ${droneId} AND status = 'returning'
+            RETURNING id
+          `
+          return Boolean(updatedDrone)
+        })
+        if (returned) publishDroneStatus(droneId, 'idle', baseLat, baseLon)
+        stopAbortedReturn(droneId)
+      }
+    } catch (error) {
+      app.log.error({ error, droneId, missionId }, 'Грешка при връщане на дрон след abort')
+    } finally {
+      running = false
+    }
+  }, 1000)
+  trackTimer(abortedReturnTimers, droneId, timer)
 }
 
 function interpolatePath(

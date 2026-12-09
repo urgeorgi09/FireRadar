@@ -13,6 +13,7 @@ const VOLUNTEER_MISSIONS_MIGRATION = '008_volunteer_missions'
 const AIRSPACE_DRONE_MISSIONS_MIGRATION = '009_airspace_drone_missions'
 const TOWER_TELEMETRY_MIGRATION = '010_tower_telemetry'
 const DISPATCH_AIRSPACE_MISSION_LINKS_MIGRATION = '011_dispatch_airspace_mission_links'
+const DRONE_MISSION_BRIDGE_SYNC_MIGRATION = '012_drone_mission_bridge_sync'
 
 export async function runMigrations(database: Sql = sql) {
   await database.begin(async tx => {
@@ -344,6 +345,24 @@ export async function runMigrations(database: Sql = sql) {
       WHERE tower_alert_id IS NOT NULL
     `
     await tx`INSERT INTO schema_migrations (version) VALUES (${DISPATCH_AIRSPACE_MISSION_LINKS_MIGRATION})`
+  })
+
+  await database.begin(async tx => {
+    const [migration] = await tx<{ version: string }[]>`
+      SELECT version FROM schema_migrations WHERE version = ${DRONE_MISSION_BRIDGE_SYNC_MIGRATION}
+    `
+    if (migration) return
+
+    await tx`
+      ALTER TABLE drone_missions
+      ADD COLUMN IF NOT EXISTS bridge_sync_required BOOLEAN NOT NULL DEFAULT false
+    `
+    await tx`
+      CREATE INDEX IF NOT EXISTS drone_missions_bridge_sync_idx
+      ON drone_missions (updated_at)
+      WHERE bridge_sync_required
+    `
+    await tx`INSERT INTO schema_migrations (version) VALUES (${DRONE_MISSION_BRIDGE_SYNC_MIGRATION})`
   })
 }
 

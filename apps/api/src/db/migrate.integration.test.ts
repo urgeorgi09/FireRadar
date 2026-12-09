@@ -22,7 +22,7 @@ afterAll(async () => {
 describe('database migrations with PostgreSQL', () => {
   const migrationTest = databaseUrl ? it : it.skip
 
-  migrationTest('can migrate the sensor key table twice', async () => {
+  migrationTest('is idempotent and rolls back failed dispatch and bridge migrations', async () => {
     if (!admin) throw new Error('PostgreSQL test connection is unavailable')
 
     await admin.unsafe('CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public')
@@ -35,7 +35,9 @@ describe('database migrations with PostgreSQL', () => {
         version TEXT PRIMARY KEY,
         applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         CONSTRAINT reject_dispatch_migration
-          CHECK (version <> '011_dispatch_airspace_mission_links')
+          CHECK (version <> '011_dispatch_airspace_mission_links'),
+        CONSTRAINT reject_bridge_sync_migration
+          CHECK (version <> '012_drone_mission_bridge_sync')
       )
     `
     await isolatedDatabase`
@@ -147,6 +149,37 @@ describe('database migrations with PostgreSQL', () => {
     expect(rolledBackConstraint.definition).toContain('restricted')
     expect(rolledBackConstraint.definition).not.toContain('NOTAM_ACTIVE')
     await isolatedDatabase`ALTER TABLE schema_migrations DROP CONSTRAINT reject_dispatch_migration`
+    await expect(runMigrations(isolatedDatabase)).rejects.toThrow()
+    const [failedBridgeVersion] = await isolatedDatabase<{ count: number }[]>`
+      SELECT COUNT(*)::int AS count
+      FROM schema_migrations
+      WHERE version = '012_drone_mission_bridge_sync'
+    `
+    const [rolledBackBridgeColumn] = await isolatedDatabase<{ exists: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = ${schema}
+          AND table_name = 'drone_missions'
+          AND column_name = 'bridge_sync_required'
+      ) AS exists
+    `
+    const [rolledBackBridgeIndex] = await isolatedDatabase<{ exists: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1 FROM pg_indexes
+        WHERE schemaname = ${schema}
+          AND indexname = 'drone_missions_bridge_sync_idx'
+      ) AS exists
+    `
+    const [dispatchMigrationCount] = await isolatedDatabase<{ count: number }[]>`
+      SELECT COUNT(*)::int AS count
+      FROM schema_migrations
+      WHERE version = '011_dispatch_airspace_mission_links'
+    `
+    expect(failedBridgeVersion.count).toBe(0)
+    expect(rolledBackBridgeColumn.exists).toBe(false)
+    expect(rolledBackBridgeIndex.exists).toBe(false)
+    expect(dispatchMigrationCount.count).toBe(1)
+    await isolatedDatabase`ALTER TABLE schema_migrations DROP CONSTRAINT reject_bridge_sync_migration`
     await runMigrations(isolatedDatabase)
     await runMigrations(isolatedDatabase)
 
@@ -331,9 +364,27 @@ describe('database migrations with PostgreSQL', () => {
         '008_volunteer_missions',
         '009_airspace_drone_missions',
         '010_tower_telemetry',
-        '011_dispatch_airspace_mission_links'
+        '011_dispatch_airspace_mission_links',
+        '012_drone_mission_bridge_sync'
       )
     `
-    expect(newMigrationCount.count).toBe(6)
+    expect(newMigrationCount.count).toBe(7)
+    const [bridgeColumn] = await isolatedDatabase<{ exists: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = ${schema}
+          AND table_name = 'drone_missions'
+          AND column_name = 'bridge_sync_required'
+      ) AS exists
+    `
+    const [bridgeIndex] = await isolatedDatabase<{ exists: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1 FROM pg_indexes
+        WHERE schemaname = ${schema}
+          AND indexname = 'drone_missions_bridge_sync_idx'
+      ) AS exists
+    `
+    expect(bridgeColumn.exists).toBe(true)
+    expect(bridgeIndex.exists).toBe(true)
   })
 })

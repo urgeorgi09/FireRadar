@@ -107,13 +107,19 @@ export default async function alertRoutes(app: FastifyInstance) {
       }[]>`
         UPDATE alerts SET drone_recon_id = ${drone.id} WHERE id = ${alert.id} RETURNING *
       `
+      const [mission] = await tx<{ id: number }[]>`
+        INSERT INTO drone_missions (drone_id, alert_id, status)
+        VALUES (${drone.id}, ${alert.id}, 'dispatched')
+        RETURNING id
+      `
       await tx`
         INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
         VALUES (NULL, ${SYSTEM_ACTOR}, 'auto_dispatch_recon', ${String(drone.id)},
           ${sql.json({ drone_type: 'recon', citizen_alert_id: alert.id })})
       `
       if (!updatedAlert) throw new Error('Failed to link reconnaissance drone to citizen alert')
-      return { alert: updatedAlert, drone }
+      if (!mission) throw new Error('Failed to create drone mission for automatic dispatch')
+      return { alert: updatedAlert, drone, missionId: mission.id }
     })
     realtimeBus.publish('ops', {
       type: 'alert.created',
@@ -139,6 +145,7 @@ export default async function alertRoutes(app: FastifyInstance) {
         result.alert.lon,
         'recon',
         app,
+        result.missionId,
       )
     }
     return result.alert

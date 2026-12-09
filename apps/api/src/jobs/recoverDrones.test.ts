@@ -11,15 +11,63 @@ describe('recoverDrones', () => {
     vi.clearAllMocks()
   })
 
-  it('resets active missions to their base location after restart', async () => {
-    query.mockResolvedValue([{ id: 4 }])
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  it('preserves unfinished mission state after restart and marks it for resynchronization when the bridge is unavailable', async () => {
+    const statements: string[] = []
+    query.mockImplementation(async (strings: TemplateStringsArray) => {
+      const statement = strings.join(' ')
+      statements.push(statement)
+      if (statement.includes('FROM drone_missions'))
+        return [{
+          mission_id: 21,
+          drone_id: 4,
+          status: 'en_route',
+          bridge_sync_required: false,
+          is_simulated: false,
+        }]
+      return []
+    })
+    const bridgeClient = {
+      isConfiguredFor: vi.fn(() => false),
+      abortMission: vi.fn(async () => false),
+      syncMission: vi.fn(async () => false),
+    }
+    const onBridgeError = vi.fn()
 
-    await recoverDrones()
+    await recoverDrones({ bridgeClient, onBridgeError })
 
-    expect(query).toHaveBeenCalledOnce()
-    expect(query.mock.calls[0][0].join('')).toContain("status = 'idle'")
-    expect(query.mock.calls[0][0].join('')).toContain('current_geom = base_geom')
-    expect(warning).toHaveBeenCalledWith(expect.stringContaining('1 дрона'))
+    expect(bridgeClient.syncMission).toHaveBeenCalledWith(
+      expect.objectContaining({ missionId: 21, droneId: 4, status: 'en_route' }),
+    )
+    expect(statements.some(statement => statement.includes('bridge_sync_required'))).toBe(true)
+    expect(statements.some(statement => /status\s*=\s*'completed'/i.test(statement))).toBe(false)
+    expect(onBridgeError).toHaveBeenCalledWith(expect.any(Error), 21)
+  })
+
+  it('clears the resynchronization flag after a bridge acknowledgement without completing the mission', async () => {
+    const statements: string[] = []
+    query.mockImplementation(async (strings: TemplateStringsArray) => {
+      const statement = strings.join(' ')
+      statements.push(statement)
+      if (statement.includes('FROM drone_missions'))
+        return [{
+          mission_id: 22,
+          drone_id: 5,
+          status: 'returning',
+          bridge_sync_required: true,
+          is_simulated: false,
+        }]
+      return []
+    })
+    const bridgeClient = {
+      isConfiguredFor: vi.fn(() => true),
+      abortMission: vi.fn(async () => true),
+      syncMission: vi.fn(async () => true),
+    }
+
+    await recoverDrones({ bridgeClient })
+
+    expect(bridgeClient.syncMission).toHaveBeenCalledOnce()
+    expect(statements.some(statement => /bridge_sync_required\s*=\s*false/i.test(statement))).toBe(true)
+    expect(statements.some(statement => /status\s*=\s*'completed'/i.test(statement))).toBe(false)
   })
 })

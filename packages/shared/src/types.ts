@@ -68,3 +68,10 @@ export type OpsRealtimeEvent =
       lat: number
       lon: number
     }
+  | {
+      type: 'drone.mission.updated'
+      id: number
+      droneId: number
+      status: string
+      bridgeSyncRequired: boolean
+    }

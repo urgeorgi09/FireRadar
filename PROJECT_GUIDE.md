@@ -21,7 +21,7 @@ FireRadar е уеб приложение за наблюдение и демон
 
 ## 1а. Ключови числа и метрики
 
-Тази секция събира на едно място конкретните стойности, разпръснати из кода и документите, за да улесни проверката за съответствие.
+Тази секция събира на едно място конкретните стойности, разпръснати из кода и документите, за да улесни техническата проверка.
 
 ### Данни и мрежа
 
@@ -209,7 +209,7 @@ Compose изисква `JWT_SECRET`, `POSTGRES_PASSWORD`, `MQTT_USERNAME` и `MQ
 | `/alerts` | `GET /`, `PATCH /:id` | Диспечер/admin вижда и обработва граждански сигнали; действията се записват в audit log. |
 | `/towers` | `GET /`, `GET /alerts` | Кули/зони и сигнали от кули за оперативната карта. |
 | `/towers` | `POST /:id/alert`, `PATCH /alerts/:id` | Диспечер/admin създава/обновява сигнал от кула. |
-| `/drones` | `GET /`, `POST /dispatch/recon`, `POST /dispatch/citizen-alert`, `POST /dispatch/tanker`, `POST /dispatch/citizen-alert/tanker`, `PATCH /:id/status` | Оперативен достъп; изпращане заключва свободен дрон транзакционно; tanker към граждански сигнал изисква потвърждение от диспечера. |
+| `/drones` | `GET /`, четирите `POST /dispatch/*` маршрута, `PATCH /:id/status`, `POST /missions/:id/abort` | Оперативните маршрути са за dispatcher/admin; abort е и за pilot, изисква причина и се записва в audit log. При липсващ ACK от моста връща 202 и запазва нуждата от ресинхронизация. |
 | `/sensors` | `POST /tower-alert` | Приемане на сензорен сигнал чрез `X-API-Key`. |
 | `/sensors` | `POST /simulate/:tower_id` | Симулиране на сигнал от кула за диспечер/admin. |
 | `/sensors` | `GET /keys`, `POST /keys` | Списък и създаване на sensor ключове; admin-only. Ключът се връща при създаване. |
@@ -234,6 +234,7 @@ Compose изисква `JWT_SECRET`, `POSTGRES_PASSWORD`, `MQTT_USERNAME` и `MQ
 | `watch_towers` | Демо кули и покривни геометрии. |
 | `tower_alerts` | Сигнали от кули, статус, увереност и връзки към изпратените дронове. |
 | `drones` | Тип, база, текущо местоположение, статус, мисия, сигнал/граждански сигнал и капацитет. |
+| `drone_missions` | Persisted статус на мисията, override actor/reason и `bridge_sync_required` за устойчиво повторно синхронизиране след липсващ ACK. |
 | `audit_log` | Екипни и административни действия. |
 | `sensor_api_keys` | SHA-256 хешове на ключове, свързани с кула, активност и описателни данни. Само отговорът при създаване съдържа оригинала. |
 
@@ -244,7 +245,7 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 - `schema.sql` се монтира като Docker init script и PostgreSQL изпълнява init файловете само при първо създаване на data volume.
 - `migrate2.sql` е исторически ръчен файл за active/audit/key таблици; новите стартирания използват идемпотентната миграция от `apps/api/src/db/migrate.ts`.
 - Кодът съдържа и някои идемпотентни `ADD COLUMN IF NOT EXISTS` операции при job стартиране.
-- `apps/api/src/db/migrate.ts` пуска номерираните миграции за sensor key hashing, връзките между граждански сигнали и дронове и статуса за угасен сигнал в транзакция преди API listen. За всички бъдещи schema промени са нужни номерирани миграции и процедури за backup/restore; `schema.sql` не се изпълнява повторно върху съществуващ volume.
+- `apps/api/src/db/migrate.ts` пуска номерирани миграции за sensor key hashing, връзките между сигнали и дронове, статуса за угасен сигнал и bridge resync полето в транзакция преди API listen. За всички бъдещи schema промени са нужни номерирани миграции и процедури за backup/restore; `schema.sql` не се изпълнява повторно върху съществуващ volume.
 
 ## 8. Frontend: какво показва всеки екран
 
@@ -323,14 +324,14 @@ PostGIS геометрии са в SRID 4326; spatial индекси се изп
 | [apps/api/src/routes/risk.ts](./apps/api/src/routes/risk.ts) | Cells, FIRMS recent/date/top-date, replay/cache (до 10 дати; 3 заявки/минута), Archive API batching/nearest weather и fire-spread simulation (3 заявки/минута). |
 | [apps/api/src/routes/alerts.ts](./apps/api/src/routes/alerts.ts) | Публични сигнали с Zod, Bulgaria boundary validation, Turnstile/IP rate limit; staff list/update и транзакционен audit. |
 | [apps/api/src/routes/towers.ts](./apps/api/src/routes/towers.ts) | Кули, покривни зони и tower alert create/list/status endpoints; всички маршрути са само за активен dispatcher/admin, промените се записват транзакционно в audit log. |
-| [apps/api/src/routes/drones.ts](./apps/api/src/routes/drones.ts) | Ops-only drone list, транзакционно изпращане на recon/tanker, audit за изпращане и ръчни статус промени, плюс интерполация по таймер. |
+| [apps/api/src/routes/drones.ts](./apps/api/src/routes/drones.ts) | Ops-only drone list, транзакционно изпращане и abort с audit, плюс симулационни таймери, които записват само при валиден persisted mission status. |
 | [apps/api/src/routes/sensors.ts](./apps/api/src/routes/sensors.ts) | SHA-256 X-API-Key ingest, демо генератор на сигнал и admin key management; суровият ключ се връща само при създаване. |
 | [apps/api/src/routes/admin.ts](./apps/api/src/routes/admin.ts) | Admin-only потребители, роли, active flags, audit и системна статистика. |
 | [apps/api/src/jobs/generateCells.ts](./apps/api/src/jobs/generateCells.ts) | Чете boundary/CLC, формира spatial lookup и генерира/попълва PostGIS cells вътре в границата. |
 | [apps/api/src/jobs/importFires.ts](./apps/api/src/jobs/importFires.ts) | Исторически CSV парсер и пакетен импорт с уникален `source_id`. |
 | [apps/api/src/jobs/importRecentFires.ts](./apps/api/src/jobs/importRecentFires.ts) | Почасов NASA FIRMS VIIRS NRT импорт от Suomi-NPP, NOAA-20 и NOAA-21: API key от environment, timeout/retry, high/nominal confidence, редова валидация, PostGIS филтър по граница и stable `source_id` дедупликация. Временен FIRMS отказ за един продукт се логва, без да блокира импорт от другите или спира API. |
 | [apps/api/src/jobs/updateForecasts.ts](./apps/api/src/jobs/updateForecasts.ts) | Тегли прогноза на представителни точки, пресмята FWI/ML за клетките и пакетно upsert-ва forecast редове. |
-| [apps/api/src/jobs/recoverDrones.ts](./apps/api/src/jobs/recoverDrones.ts) | При API старт връща незавършените симулационни дрон мисии в `idle` и ги позиционира обратно в базата. |
+| [apps/api/src/jobs/recoverDrones.ts](./apps/api/src/jobs/recoverDrones.ts) | При старт и периодично опитва bridge resync на незавършените мисии; при липса на ACK ги оставя незавършени и маркирани за повторен опит. |
 | [apps/api/src/services/fwi.ts](./apps/api/src/services/fwi.ts) | API re-export към общата реализация на FWI компонентите, класовите прагове и обясненията в `@fireradar/shared`. |
 | [apps/api/src/services/model.ts](./apps/api/src/services/model.ts) | Зарежда ONNX + model metadata; feature mapping, score/classification, explanation и FWI fallback. |
 | [apps/api/src/services/openMeteo.ts](./apps/api/src/services/openMeteo.ts) | Повторни опити, изчакване и таймаут за заявки към Open-Meteo Archive. |
@@ -444,7 +445,7 @@ Build/test командите не потвърждават DNS, Cloudflare Tunn
 7. **Процентът не е вероятност.** Score-ът е относителен, не е калибриран като абсолютна вероятност. Моделът е на map-cell резолюция, но оценката му е върху исторически времеви split.
 8. **Метео пространствено приближение.** Прогнозата използва IDW от до четири представителни точки, а replay присвоява най-близката archive точка. И в двата случая мрежата е рядка и не е директна клетъчна наблюдателна мрежа.
 9. **Polling, не push.** Live UI опреснява през интервали (например клетките всяка минута); няма WebSocket/SSE.
-10. **Дрон таймерите са process-local.** При API restart активните симулационни мисии се зануляват в `idle` и дроновете се връщат в базата; реални мисии трябва да се управляват през устойчив job/worker.
+10. **Дрон таймерите са process-local.** Persisted `drone_missions` е източникът на статуса; след API restart recovery синхронизира незавършените мисии и периодично повтаря при липсващ ACK. Мостът в тази версия е интерфейс с mock implementation. Това е техническо ограничение; изисква ръчна правна проверка.
 11. **Demo seed.** Кули/дронове са начални симулационни записи; интерфейсът маркира демо данните.
 12. **Миграции и тестове.** Идемпотентното migration ядро има PostgreSQL integration test, който създава изолирана схема и изпълнява миграциите два пъти (включително миграция 005 за smoke_density/temperature). CI подава `MIGRATION_TEST_DATABASE_URL` и тестът се изпълнява реално.
 13. **Docker build context.** Build context е коренът на workspace-а; `.dockerignore` изключва тайни, зависимости и runtime директории. API има Dockerfile-specific ignore, който включва само нужните ONNX/model metadata файлове от `ml/`.

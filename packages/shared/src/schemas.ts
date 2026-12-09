@@ -102,6 +102,13 @@ const OpsRealtimeEventSchema = z.discriminatedUnion('type', [
     lat: z.number(),
     lon: z.number(),
   }).strict(),
+  z.object({
+    type: z.literal('drone.mission.updated'),
+    id: z.number().int().positive(),
+    droneId: z.number().int().positive(),
+    status: z.string(),
+    bridgeSyncRequired: z.boolean(),
+  }).strict(),
 ])
 
 export const RealtimeEventSchemas = {
