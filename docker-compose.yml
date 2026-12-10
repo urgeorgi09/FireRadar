@@ -35,6 +35,7 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-172.30.0.2,172.30.0.3}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
       FIRMS_MAP_KEY: ${FIRMS_MAP_KEY:-}
+      API_SERVICE_TOKEN: ${API_SERVICE_TOKEN:-}
       PORT: 3000
     depends_on:
       db:
@@ -110,12 +111,13 @@ services:
         exec mosquitto -c /mosquitto/config/mosquitto.conf
     volumes:
       - ./services/mqtt/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./services/mqtt/acl.conf:/mosquitto/config/acl.conf:ro
       - mosquitto_data:/mosquitto/data
     healthcheck:
       test:
         [
           "CMD-SHELL",
-          "mosquitto_sub -h 127.0.0.1 -t '$$SYS/broker/uptime' -C 1 -W 5 -u \"$$MQTT_USERNAME\" -P \"$$MQTT_PASSWORD\" >/dev/null 2>&1"
+          "mosquitto_pub -h 127.0.0.1 -t 'fireradar/bridge/healthcheck' -m '1' -q 0 -u \"$$MQTT_USERNAME\" -P \"$$MQTT_PASSWORD\""
         ]
       interval: 15s
       timeout: 8s
@@ -126,19 +128,54 @@ services:
 
   hardware-bridge:
     build:
-      context: .
-      dockerfile: services/hardware-bridge/Dockerfile
+      context: ./services/hardware-bridge
+      dockerfile: Dockerfile
     restart: unless-stopped
     environment:
       MQTT_HOST: mqtt
       MQTT_PORT: 1883
       MQTT_USERNAME: ${MQTT_USERNAME:-}
       MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      MQTT_CLIENT_ID: fireradar-bridge
+      API_BASE_URL: http://api:3000
+      API_SERVICE_TOKEN: ${API_SERVICE_TOKEN:-}
+      # Comma-separated list of MAVLink endpoints (TCP or UDP)
+      # In sim profile this is overridden to tcp:sitl:5760
+      MAVLINK_ENDPOINTS: ${MAVLINK_ENDPOINTS:-tcp:sitl:5760}
+      ALLOW_REAL_HARDWARE: ${ALLOW_REAL_HARDWARE:-false}
+      ABORT_MODE: ${ABORT_MODE:-RTL}
+      HEARTBEAT_TIMEOUT_S: ${HEARTBEAT_TIMEOUT_S:-30}
+      ACK_TIMEOUT_S: ${ACK_TIMEOUT_S:-5.0}
+      ACK_RETRIES: ${ACK_RETRIES:-3}
     depends_on:
       mqtt:
         condition: service_healthy
     networks:
       - mqtt_internal
+      - internal  # needs to reach API's HTTP port
+
+  # ── ArduPilot SITL — only started with: docker compose --profile sim up ──
+  # Exposes MAVLink on TCP 5760 (internal only — no host port).
+  sitl:
+    profiles:
+      - sim
+    image: radarku/ardupilot-sitl:latest
+    restart: "no"
+    # ArduCopter, home set over Sofia, one SITL instance (sysid 1)
+    command:
+      - /bin/bash
+      - -c
+      - |
+        cd /ardupilot
+        exec python3 Tools/autotest/sim_vehicle.py \
+          -v ArduCopter \
+          --no-rebuild \
+          --no-mavproxy \
+          --out=tcp:0.0.0.0:5760 \
+          --home=42.6977,23.3219,585,180 \
+          --sysid=1
+    networks:
+      - mqtt_internal  # bridge reaches sitl:5760 on this network
 
 volumes:
   pgdata:

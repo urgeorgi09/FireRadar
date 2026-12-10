@@ -19,6 +19,7 @@ import {
 } from '../services/droneStateMachine.js'
 import { bridgeClient as defaultBridgeClient, type BridgeClient } from '../services/bridgeClient.js'
 import { realtimeBus } from '../services/realtimeBus.js'
+import { loadBulgariaBoundaryGeoJSON } from '../services/bulgariaBoundary.js'
 
 type DispatchActor = { id: number; email: string }
 type AirspaceZone = { id: number; name: string; zone_type: string }
@@ -76,12 +77,169 @@ function publishDroneStatus(id: number, status: string, lat: number | null, lon:
   realtimeBus.publish('ops', { type: 'drone.status.updated', id, status, lat, lon })
 }
 
+/** Verify the bridge service token passed as Authorization: Bearer. */
+function requireServiceToken(req: { headers: Record<string, string | string[] | undefined> }, reply: { status: (code: number) => { send: (body: unknown) => unknown } }): boolean {
+  const serviceToken = process.env.API_SERVICE_TOKEN
+  if (!serviceToken) return true  // token not configured — open (dev mode only)
+  const auth = req.headers['authorization'] as string | undefined
+  const token = auth?.startsWith('Bearer ') ? auth.slice(7) : undefined
+  if (token !== serviceToken) {
+    reply.status(401).send({ error: 'Невалиден service token' })
+    return false
+  }
+  return true
+}
+
+type VoronoiInput = { drone_id: number; sysid: number | null; lat: number; lon: number }
+
+async function computeVoronoiSectors(
+  drones: VoronoiInput[],
+  reply: { status: (code: number) => { send: (body: unknown) => unknown }; send: (body: unknown) => unknown },
+) {
+  if (drones.length === 0) {
+    return reply.send({
+      type: 'FeatureCollection',
+      features: [],
+      calculation_status: 'no_active_drones',
+    })
+  }
+
+  // Deduplicate by lat+lon (PostGIS degenerates on exact duplicates)
+  const seen = new Set<string>()
+  const uniqueDrones = drones.filter(d => {
+    const key = `${d.lat.toFixed(6)},${d.lon.toFixed(6)}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+
+  if (uniqueDrones.length === 0) {
+    return reply.send({
+      type: 'FeatureCollection',
+      features: [],
+      calculation_status: 'all_duplicates',
+    })
+  }
+
+  // Load Bulgaria boundary for clipping
+  let boundaryGeoJSON: string
+  try {
+    boundaryGeoJSON = loadBulgariaBoundaryGeoJSON()
+  } catch (err) {
+    return (reply as { status: (c: number) => { send: (b: unknown) => unknown } })
+      .status(500).send({ error: 'Липсва граничен файл за България' })
+  }
+
+  // Build a VALUES list of SRID 4326 points then transform to UTM 32635 for
+  // metric Voronoi calculation, then clip with the boundary and transform back.
+  const pointValues = uniqueDrones.map((d, i) =>
+    sql`(${d.drone_id}, ${d.sysid}, ${d.lat}, ${d.lon})`,
+  )
+
+  // Construct input geometry collection in SRID 32635 (UTM Zone 35N — Bulgaria)
+  const pointsSql = uniqueDrones.map(d =>
+    sql`ST_Transform(ST_SetSRID(ST_MakePoint(${d.lon}, ${d.lat}), 4326), 32635)`,
+  )
+
+  // For single drone: return whole Bulgaria boundary as its sector
+  if (uniqueDrones.length === 1) {
+    const d = uniqueDrones[0]
+    const [row] = await sql<{ geojson: object }[]>`
+      SELECT ST_AsGeoJSON(ST_SetSRID(ST_GeomFromGeoJSON(${boundaryGeoJSON}), 4326))::json AS geojson
+    `
+    return reply.send({
+      type: 'FeatureCollection',
+      features: [{
+        type: 'Feature' as const,
+        geometry: row?.geojson ?? null,
+        properties: { drone_id: d.drone_id, sysid: d.sysid },
+      }],
+      calculation_status: 'single_drone',
+    })
+  }
+
+  // ≥2 drones: use ST_VoronoiPolygons in SRID 32635, clip, transform back
+  try {
+    // Build input as WKT strings passed as parameters — safe, no sql injection
+    const pointWkts = uniqueDrones.map(d => `POINT(${d.lon} ${d.lat})`)
+
+    const voronoiRows = await sql<{ idx: number; geojson: object }[]>`
+      WITH
+        boundary AS (
+          SELECT ST_Transform(
+            ST_SetSRID(ST_GeomFromGeoJSON(${boundaryGeoJSON}), 4326),
+            32635
+          ) AS geom
+        ),
+        pts(idx, geom) AS (
+          SELECT
+            (ordinality - 1)::int,
+            ST_Transform(ST_SetSRID(ST_GeomFromText(wkt), 4326), 32635)
+          FROM unnest(${pointWkts}::text[]) WITH ORDINALITY AS t(wkt, ordinality)
+        ),
+        collection AS (
+          SELECT ST_Collect(ARRAY(SELECT geom FROM pts ORDER BY idx)) AS geom
+        ),
+        voronoi AS (
+          SELECT (ST_Dump(ST_VoronoiPolygons(collection.geom))).geom AS geom
+          FROM collection
+        ),
+        clipped AS (
+          SELECT
+            ST_Transform(ST_Intersection(v.geom, b.geom), 4326) AS clipped_geom,
+            v.geom AS utm_geom
+          FROM voronoi v, boundary b
+          WHERE NOT ST_IsEmpty(ST_Intersection(v.geom, b.geom))
+        ),
+        matched AS (
+          SELECT DISTINCT ON (p.idx)
+            c.clipped_geom,
+            p.idx
+          FROM clipped c
+          JOIN pts p ON ST_Within(p.geom, c.utm_geom)
+          ORDER BY p.idx
+        )
+      SELECT
+        idx,
+        ST_AsGeoJSON(clipped_geom)::json AS geojson
+      FROM matched
+      ORDER BY idx
+    `
+
+    const features = voronoiRows.map(row => {
+      const drone = uniqueDrones[row.idx]
+      return {
+        type: 'Feature' as const,
+        geometry: row.geojson,
+        properties: { drone_id: drone?.drone_id ?? null, sysid: drone?.sysid ?? null },
+      }
+    })
+
+    return reply.send({
+      type: 'FeatureCollection',
+      features,
+      calculation_status: 'computed',
+    })
+  } catch (err) {
+    return (reply as { status: (c: number) => { send: (b: unknown) => unknown } })
+      .status(500).send({ error: 'Грешка при изчисление на Вороной секторите' })
+  }
+}
+
 export default async function droneRoutes(app: FastifyInstance, options: DroneRouteOptions = {}) {
   const bridge = options.bridgeClient ?? defaultBridgeClient
   app.addHook('preHandler', async (req, reply) => {
     const isAbortRoute = req.routeOptions.url?.endsWith('/missions/:id/abort')
       || /(?:^|\/)missions\/[^/?]+\/abort(?:\?|$)/.test(req.url)
     const routeUrl = req.routeOptions.url ?? ''
+    // Bridge-facing endpoints use service token auth (handled per-route)
+    const isBridgeRoute = (
+      routeUrl === '/:id/telemetry'
+      || routeUrl === '/:id/lost'
+      || routeUrl === '/missions/:id/bridge-ack'
+      || routeUrl === '/voronoi-sectors'
+    )
+    if (isBridgeRoute) return
     const isManualControlRoute = !isAbortRoute && (
       routeUrl.endsWith('/dispatch/recon')
       || routeUrl.endsWith('/dispatch/citizen-alert')
@@ -345,11 +503,158 @@ export default async function droneRoutes(app: FastifyInstance, options: DroneRo
     }
   })
 
-  app.get('/voronoi-sectors', async () => ({
-    type: 'FeatureCollection',
-    features: [],
-    calculation_status: 'pending_phase_4',
-  }))
+  // ── GET /drones/voronoi-sectors ─────────────────────────────────────────
+  // Returns current active drones (en_route / on_station) partitioned into
+  // Voronoi sectors clipped to the Bulgarian boundary in SRID 4326.
+  //
+  // Also accepts an optional POST body { drones: [{drone_id, sysid, lat, lon}] }
+  // so the hardware bridge can request sector assignment for a specific set of
+  // drones.  The GET variant uses all currently active drones.
+  app.get('/voronoi-sectors', async (_req, reply) => {
+    const rows = await sql<{ id: number; sysid: number | null; current_lat: number | null; current_lon: number | null }[]>`
+      SELECT id, sysid, current_lat, current_lon
+      FROM drones
+      WHERE status IN ('en_route', 'on_station', 'inspecting', 'firefighting')
+        AND current_lat IS NOT NULL
+        AND current_lon IS NOT NULL
+    `
+    return computeVoronoiSectors(rows.map(r => ({
+      drone_id: r.id,
+      sysid: r.sysid ?? null,
+      lat: r.current_lat!,
+      lon: r.current_lon!,
+    })), reply)
+  })
+
+  app.post('/voronoi-sectors', {
+    schema: {
+      body: {
+        type: 'object',
+        required: ['drones'],
+        properties: {
+          drones: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: ['drone_id', 'lat', 'lon'],
+              properties: {
+                drone_id: { type: 'integer' },
+                sysid: { type: ['integer', 'null'] },
+                lat: { type: 'number' },
+                lon: { type: 'number' },
+              },
+            },
+          },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    const body = req.body as { drones: { drone_id: number; sysid?: number | null; lat: number; lon: number }[] }
+    return computeVoronoiSectors(
+      body.drones.map(d => ({ drone_id: d.drone_id, sysid: d.sysid ?? null, lat: d.lat, lon: d.lon })),
+      reply,
+    )
+  })
+
+  // ── PATCH /drones/:id/telemetry — called by the hardware bridge ──────────
+  // Updates battery_pct and last_heartbeat_at received from MAVLink telemetry.
+  app.patch('/:id/telemetry', async (req, reply) => {
+    if (!requireServiceToken(req, reply)) return
+    const droneId = Number((req.params as { id: string }).id)
+    if (!Number.isSafeInteger(droneId) || droneId <= 0)
+      return reply.status(400).send({ error: 'Невалиден идентификатор на дрон' })
+
+    const body = z.object({
+      battery_pct: z.number().min(0).max(100).optional(),
+      last_heartbeat_at: z.number().positive().optional(),
+    }).safeParse(req.body)
+    if (!body.success) return reply.status(400).send({ error: 'Невалидни данни за телеметрия' })
+
+    const { battery_pct, last_heartbeat_at } = body.data
+    const heartbeat_ts = last_heartbeat_at
+      ? new Date(last_heartbeat_at * 1000).toISOString()
+      : null
+
+    const [drone] = await sql<{ id: number; status: string; current_lat: number | null; current_lon: number | null }[]>`
+      UPDATE drones
+      SET
+        battery_pct        = COALESCE(${battery_pct ?? null}, battery_pct),
+        last_heartbeat_at  = COALESCE(${heartbeat_ts}, last_heartbeat_at),
+        updated_at         = NOW()
+      WHERE id = ${droneId}
+      RETURNING id, status, current_lat, current_lon
+    `
+    if (!drone) return reply.status(404).send({ error: 'Дронът не е намерен' })
+
+    realtimeBus.publish('ops', {
+      type: 'drone.status.updated',
+      id: droneId,
+      status: drone.status,
+      lat: drone.current_lat,
+      lon: drone.current_lon,
+    })
+    return reply.status(200).send({ ok: true })
+  })
+
+  // ── POST /drones/:id/lost — heartbeat timeout, called by hardware bridge ─
+  app.post('/:id/lost', async (req, reply) => {
+    if (!requireServiceToken(req, reply)) return
+    const droneId = Number((req.params as { id: string }).id)
+    if (!Number.isSafeInteger(droneId) || droneId <= 0)
+      return reply.status(400).send({ error: 'Невалиден идентификатор на дрон' })
+
+    const body = z.object({
+      sysid: z.number().int().positive().optional(),
+      reason: z.string().default('heartbeat_timeout'),
+    }).safeParse(req.body)
+    if (!body.success) return reply.status(400).send({ error: 'Невалидни данни' })
+
+    const [drone] = await sql<{ id: number; status: DroneStatus; current_lat: number | null; current_lon: number | null }[]>`
+      SELECT id, status, current_lat, current_lon FROM drones WHERE id = ${droneId}
+    `
+    if (!drone) return reply.status(404).send({ error: 'Дронът не е намерен' })
+
+    app.log.warn({ droneId, sysid: body.data.sysid, reason: body.data.reason }, 'Дрон загубен — без heartbeat')
+
+    realtimeBus.publish('ops', {
+      type: 'drone.status.updated',
+      id: droneId,
+      status: drone.status,
+      lat: drone.current_lat,
+      lon: drone.current_lon,
+    })
+
+    return reply.status(200).send({ ok: true, drone_id: droneId, status: drone.status })
+  })
+
+  // ── POST /drones/missions/:id/bridge-ack — ACK from hardware bridge ──────
+  app.post('/missions/:id/bridge-ack', async (req, reply) => {
+    if (!requireServiceToken(req, reply)) return
+    const missionId = Number((req.params as { id: string }).id)
+    if (!Number.isSafeInteger(missionId) || missionId <= 0)
+      return reply.status(400).send({ error: 'Невалиден идентификатор на мисия' })
+
+    const body = z.object({
+      success: z.boolean(),
+      detail: z.string().default(''),
+    }).safeParse(req.body)
+    if (!body.success) return reply.status(400).send({ error: 'Невалидни данни за ACK' })
+
+    const { success, detail } = body.data
+
+    if (success) {
+      await sql`
+        UPDATE drone_missions
+        SET bridge_sync_required = false, updated_at = NOW()
+        WHERE id = ${missionId}
+      `
+    } else {
+      app.log.warn({ missionId, detail }, 'Мостът съобщи неуспех за мисия — bridge_sync_required остава true')
+      // Leave bridge_sync_required = true so recoverDrones will retry
+    }
+
+    return reply.status(200).send({ ok: true, mission_id: missionId, success })
+  })
 
   // ── POST /dispatch/recon ─────────────────────────────────────────────────
   //
