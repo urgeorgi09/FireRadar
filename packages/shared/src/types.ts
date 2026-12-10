@@ -3,6 +3,9 @@ export interface AlertSubmission {
   lon: number
   description?: string
   captchaToken: string
+  client_idempotency_key?: string
+  camera_heading_deg?: number
+  photo_url?: string
 }
 
 export type FwiClass = 'very-low' | 'low' | 'moderate' | 'high' | 'extreme'

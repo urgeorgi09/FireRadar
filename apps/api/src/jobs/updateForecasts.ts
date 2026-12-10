@@ -13,6 +13,7 @@ import { predictRisk, type PredictInput } from '../services/model.js'
 import { fwiSeries, INITIAL_STATE, RiskLevelSchema, type RiskLevel, type Weather } from '@fireradar/shared'
 import { BULGARIA_BBOX, METEO_STEP } from '../config.js'
 import { realtimeBus } from '../services/realtimeBus.js'
+import { notifyCellExtreme } from '../services/pushNotifications.js'
 
 function getRepresentativePoints() {
   const points: { lat: number; lon: number }[] = []
@@ -263,7 +264,33 @@ export async function updateForecasts() {
     if (!latestByCell.has(forecast.cell_id))
       latestByCell.set(forecast.cell_id, forecast)
   }
+
+  // Намираме клетките, които ПРЕМИНАВАТ към extreme (не просто остават extreme).
+  // Зареждаме предишните нива за клетките, засегнати от текущата прогноза.
+  const affectedCellIds = [...latestByCell.keys()]
+  let previousLevels = new Map<number, string>()
+  if (affectedCellIds.length > 0) {
+    try {
+      const rows = await sql<{ cell_id: number; risk_level: string }[]>`
+        SELECT DISTINCT ON (cell_id) cell_id, risk_level
+        FROM risk_forecasts
+        WHERE cell_id = ANY(${sql.array(affectedCellIds)})
+          AND forecast_at < NOW()
+        ORDER BY cell_id, forecast_at DESC
+      `
+      for (const row of rows) previousLevels.set(row.cell_id, row.risk_level)
+    } catch (err) {
+      console.warn('[push] Failed to load previous risk levels for dedup:', err)
+    }
+  }
+
+  // Намираме клетките с lat/lon за push нотификации
+  const cellCoords = new Map<number, { lat: number; lon: number }>()
+  for (const cell of cells) cellCoords.set(cell.id, { lat: cell.lat, lon: cell.lon })
+
   const updatedAt = new Date().toISOString()
+  const extremeTransitions: { cellId: number; lat: number; lon: number }[] = []
+
   for (const forecast of latestByCell.values()) {
     realtimeBus.publish('public', {
       type: 'risk.cell.updated',
@@ -272,6 +299,26 @@ export async function updateForecasts() {
       riskScore: forecast.risk_score,
       updatedAt,
     })
+
+    // Регистрираме преход → extreme само ако предишният риск не е бил extreme
+    if (
+      forecast.risk_level === 'extreme' &&
+      previousLevels.get(forecast.cell_id) !== 'extreme'
+    ) {
+      const coords = cellCoords.get(forecast.cell_id)
+      if (coords) extremeTransitions.push({ cellId: forecast.cell_id, ...coords })
+    }
+  }
+
+  // Изпращаме push нотификации за преходите (void — не блокира job-а)
+  if (extremeTransitions.length > 0) {
+    void Promise.all(
+      extremeTransitions.map(t =>
+        notifyCellExtreme({ cellId: t.cellId, lat: t.lat, lon: t.lon }).catch(err =>
+          console.error(`[push] notifyCellExtreme cell=${t.cellId} error:`, err),
+        ),
+      ),
+    )
   }
 
   console.log(`[OK] Записани ${forecasts.length} прогнози (истински FWI)`)

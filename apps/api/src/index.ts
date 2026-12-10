@@ -18,6 +18,7 @@ import droneRoutes  from './routes/drones.js'
 import volunteerRoutes from './routes/volunteers.js'
 import adminRoutes  from './routes/admin.js'
 import sensorRoutes from './routes/sensors.js'
+import pushRoutes from './routes/push.js'
 import realtimeRoutes from './routes/realtime.js'
 import devRoutes    from './routes/dev.js'
 import { generateCells }   from './jobs/generateCells.js'
@@ -103,6 +104,7 @@ await app.register(droneRoutes,  { prefix: '/drones' })
 await app.register(volunteerRoutes, { prefix: '/volunteers' })
 await app.register(adminRoutes,  { prefix: '/admin' })
 await app.register(sensorRoutes, { prefix: '/sensors' })
+await app.register(pushRoutes,  { prefix: '/push' })
 
 // Dev-only seed endpoints — регистрират се само при нелокален стек
 if (process.env.NODE_ENV !== 'production') {

@@ -18,6 +18,7 @@ import { requireActiveUser } from '../services/authorization.js'
 import { loadBulgariaBoundaryGeoJSON } from '../services/bulgariaBoundary.js'
 import { SensorAlertPayloadSchema } from '@fireradar/shared'
 import { realtimeBus, toRealtimeTimestamp } from '../services/realtimeBus.js'
+import { notifyTowerAlert } from '../services/pushNotifications.js'
 
 // Зарежда веднъж при стартиране — не при всяка заявка
 let _boundary: string | null = null
@@ -99,6 +100,13 @@ export default async function sensorRoutes(app: FastifyInstance) {
       confidence: alert.confidence,
       createdAt: toRealtimeTimestamp(alert.created_at),
     })
+    // Пуш нотификации — не блокира отговора; грешките се логват вътрешно
+    void notifyTowerAlert({
+      lat:        alert.lat,
+      lon:        alert.lon,
+      confidence: alert.confidence,
+      towerName:  keyRow.tower_name,
+    }).catch(err => app.log.error({ err }, '[push] notifyTowerAlert failed'))
     app.log.info({ towerId: keyRow.tower_id, confidence }, 'Получен е сигнал от сензор на кула')
     return { alert, tower: { id: keyRow.tower_id, name: keyRow.tower_name } }
   })

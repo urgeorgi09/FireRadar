@@ -8,6 +8,13 @@ const BULGARIA_BBOX = {
   maxLat: 44.21,
 } as const
 
+/** Разрешени домейни за photo_url. Само HTTPS от доверен домейн. */
+const ALLOWED_PHOTO_HOSTNAMES = new Set([
+  'fireradar-bg.org',
+  'media.fireradar-bg.org',
+  'storage.googleapis.com',
+])
+
 export const RiskLevelSchema = z.enum(['very-low', 'low', 'moderate', 'high', 'extreme'])
 
 export const AlertSchema: z.ZodType<AlertSubmission> = z.object({
@@ -21,6 +28,23 @@ export const AlertSchema: z.ZodType<AlertSubmission> = z.object({
     .max(500, 'Описанието е прекалено дълго (макс. 500 знака)')
     .optional(),
   captchaToken: z.string().min(1, 'Потвърди CAPTCHA проверката'),
+  // UUID клиентски ключ за идемпотентност — мобилното приложение го генерира
+  // веднъж на заявка; уеб-формата може да го пропусне.
+  client_idempotency_key: z.string().uuid('Невалиден идемпотентен ключ').optional(),
+  // Посока на камерата при снимането (0–360°, по часовниковата стрелка от Север)
+  camera_heading_deg: z.number().min(0).max(360).optional(),
+  // URL на снимка — само HTTPS от разрешен домейн
+  photo_url: z.string()
+    .refine(
+      value => {
+        // Regex вместо new URL() — shared пакетът работи и в среди без DOM (tsc ES2022)
+        // Формат: https://<разрешен-домейн>/...
+        const match = /^https:\/\/([^/?#]+)(\/.*)?$/.exec(value)
+        return match !== null && ALLOWED_PHOTO_HOSTNAMES.has(match[1])
+      },
+      { message: 'photo_url трябва да е HTTPS URL от разрешен домейн (fireradar-bg.org, media.fireradar-bg.org, storage.googleapis.com)' },
+    )
+    .optional(),
 })
 
 export const SensorAlertPayloadSchema = z.object({
@@ -31,12 +55,19 @@ export const SensorAlertPayloadSchema = z.object({
   temperature: z.number().optional(),
 })
 
+/**
+ * Схема за абониране за Expo Push нотификации.
+ * device_platform е задължителен — FCM/APNs канала зависи от него.
+ * home_lon / home_lat / radius_km определят зоната, за която потребителят
+ * иска да получава сигнали (радиус ≤ 250 км, съгласно таблицата push_subscriptions).
+ */
 export const PushSubscribeSchema = z.object({
-  endpoint: z.string().url(),
-  keys: z.object({
-    p256dh: z.string().min(1),
-    auth: z.string().min(1),
-  }),
+  expo_push_token: z.string().min(1, 'Токенът е задължителен'),
+  device_platform: z.enum(['ios', 'android']),
+  home_lon: z.number().min(-180).max(180),
+  home_lat: z.number().min(-90).max(90),
+  radius_km: z.number().positive().max(250, 'Максималният радиус е 250 км'),
+  min_risk_class: z.enum(['very-low', 'low', 'moderate', 'high', 'extreme']).optional(),
 })
 
 export const VolunteerLocationSchema = z.object({

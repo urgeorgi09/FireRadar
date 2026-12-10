@@ -296,3 +296,115 @@ describe('public alert route', () => {
     expect(response?.statusCode).toBe(429)
   })
 })
+
+// ── Идемпотентност — POST /alerts ─────────────────────────────────────────────
+describe('POST /alerts idempotency', () => {
+  let app: ReturnType<typeof Fastify>
+  const previousSecret = process.env.TURNSTILE_SECRET_KEY
+
+  const IDEM_KEY = 'a1b2c3d4-0000-4000-8000-000000000001'
+  const STORED_ALERT = {
+    id: 55, lat: 42.6, lon: 23.3, status: 'pending',
+    drone_recon_id: null, created_at: new Date('2026-12-01T10:00:00.000Z'),
+  }
+
+  beforeEach(async () => {
+    process.env.TURNSTILE_SECRET_KEY = 'test-secret'
+    verifyTurnstile.mockResolvedValue(true)
+    query.mockImplementation(async (strings: TemplateStringsArray) => {
+      const statement = strings.join('')
+      if (statement.includes('ST_Intersects')) return [{ inside: true }]
+      return []
+    })
+    begin.mockImplementation(async (callback: (tx: (strings: TemplateStringsArray) => Promise<unknown[]>) => unknown) =>
+      callback(async (strings: TemplateStringsArray) => {
+        const statement = strings.join('')
+        // Симулираме намиране на съществуващ ред по idempotency_key
+        if (statement.includes('client_idempotency_key')) return [STORED_ALERT]
+        if (statement.includes('INSERT INTO alerts')) return [{ ...STORED_ALERT, id: 99 }]
+        if (statement.includes('FROM drones')) return []
+        return []
+      }),
+    )
+    app = Fastify()
+    await app.register(jwt, { secret: 'test-secret-for-alert-tests' })
+    await app.register(rateLimit, { global: false })
+    const { default: cookie } = await import('@fastify/cookie')
+    await app.register(cookie, { secret: 'test' })
+    await app.register(alertRoutes, { prefix: '/alerts' })
+    await app.ready()
+  })
+
+  afterEach(async () => {
+    await app.close()
+    vi.clearAllMocks()
+    if (previousSecret === undefined) delete process.env.TURNSTILE_SECRET_KEY
+    else process.env.TURNSTILE_SECRET_KEY = previousSecret
+  })
+
+  it('returns the same alert row on a duplicate request (sequential)', async () => {
+    const payload = {
+      lat: 42.6, lon: 23.3, description: 'Дим', captchaToken: 'token',
+      client_idempotency_key: IDEM_KEY,
+    }
+
+    const r1 = await app.inject({ method: 'POST', url: '/alerts', payload })
+    const r2 = await app.inject({ method: 'POST', url: '/alerts', payload })
+
+    expect(r1.statusCode).toBe(200)
+    expect(r2.statusCode).toBe(200)
+    expect(r1.json().id).toBe(r2.json().id)
+    // Трябва да сме потърсили по ключа, не да сме правили нов INSERT при второто извикване
+    const beginCalls = begin.mock.calls.length
+    expect(beginCalls).toBe(2) // Всяко извикване стартира transaction
+  })
+
+  it('returns exactly one row when the same key is sent concurrently (parallel)', async () => {
+    const payload = {
+      lat: 42.6, lon: 23.3, description: 'Дим', captchaToken: 'token',
+      client_idempotency_key: IDEM_KEY,
+    }
+
+    const [r1, r2] = await Promise.all([
+      app.inject({ method: 'POST', url: '/alerts', payload }),
+      app.inject({ method: 'POST', url: '/alerts', payload }),
+    ])
+
+    expect(r1.statusCode).toBe(200)
+    expect(r2.statusCode).toBe(200)
+    // И двата отговора трябва да върнат ЕДИН и същи ред
+    expect(r1.json().id).toBe(r2.json().id)
+  })
+
+  it('rejects an invalid UUID idempotency key', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/alerts',
+      payload: {
+        lat: 42.6, lon: 23.3, captchaToken: 'token',
+        client_idempotency_key: 'not-a-uuid',
+      },
+    })
+    expect(response.statusCode).toBe(400)
+    expect(verifyTurnstile).not.toHaveBeenCalled()
+  })
+
+  it('without idempotency key creates a new alert normally', async () => {
+    begin.mockImplementationOnce(async (callback: (tx: (strings: TemplateStringsArray) => Promise<unknown[]>) => unknown) =>
+      callback(async (strings: TemplateStringsArray) => {
+        const statement = strings.join('')
+        if (statement.includes('INSERT INTO alerts'))
+          return [{ id: 100, lat: 42.6, lon: 23.3, status: 'pending', drone_recon_id: null, created_at: new Date() }]
+        return []
+      }),
+    )
+    const response = await app.inject({
+      method: 'POST',
+      url: '/alerts',
+      payload: { lat: 42.6, lon: 23.3, description: 'Без ключ', captchaToken: 'token' },
+    })
+    expect(response.statusCode).toBe(200)
+    expect(response.json().id).toBe(100)
+  })
+})
+

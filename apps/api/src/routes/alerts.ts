@@ -9,6 +9,7 @@ import { startDroneAnimation } from './drones.js'
 import { SYSTEM_ACTOR } from '../config.js'
 import { AlertSchema } from '@fireradar/shared'
 import { realtimeBus, toRealtimeTimestamp } from '../services/realtimeBus.js'
+import { notifyAlertConfirmed } from '../services/pushNotifications.js'
 
 const XML_ESCAPE_MAP: Record<string, string> = {
   '<': '&lt;',
@@ -58,13 +59,35 @@ export default async function alertRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: 'CAPTCHA проверката е невалидна. Опитай отново.' })
 
     const result = await sql.begin(async tx => {
+      // ── Идемпотентност: ако клиентът изпраща повторна заявка със същия ключ,
+      //    върни оригиналния ред вместо да правим нов INSERT.
+      if (body.data.client_idempotency_key) {
+        const [existing] = await tx<{
+          id: number; lat: number; lon: number; drone_recon_id: number | null
+          status: string; created_at: Date | string
+        }[]>`
+          SELECT id, lat, lon, drone_recon_id, status, created_at
+          FROM alerts
+          WHERE client_idempotency_key = ${body.data.client_idempotency_key}
+        `
+        if (existing) return { alert: existing, drone: null, missionId: undefined, idempotent: true }
+      }
+
       const [alert] = await tx<{
         id: number; lat: number; lon: number; drone_recon_id: number | null
         status: string; created_at: Date | string
       }[]>`
-        INSERT INTO alerts (user_id, lat, lon, description)
-        VALUES (NULL, ${body.data.lat}, ${body.data.lon}, ${body.data.description ?? null})
-        RETURNING *
+        INSERT INTO alerts (user_id, lat, lon, description, client_idempotency_key, camera_heading_deg, photo_url)
+        VALUES (
+          NULL,
+          ${body.data.lat},
+          ${body.data.lon},
+          ${body.data.description ?? null},
+          ${body.data.client_idempotency_key ?? null},
+          ${body.data.camera_heading_deg ?? null},
+          ${body.data.photo_url ?? null}
+        )
+        RETURNING id, lat, lon, drone_recon_id, status, created_at
       `
       if (!alert) throw new Error('Failed to create citizen alert')
 
@@ -121,6 +144,10 @@ export default async function alertRoutes(app: FastifyInstance) {
       if (!mission) throw new Error('Failed to create drone mission for automatic dispatch')
       return { alert: updatedAlert, drone, missionId: mission.id }
     })
+
+    // Идемпотентен повтор — върни оригиналния ред без странични ефекти
+    if ((result as any).idempotent) return result.alert
+
     realtimeBus.publish('ops', {
       type: 'alert.created',
       id: result.alert.id,
@@ -277,6 +304,15 @@ export default async function alertRoutes(app: FastifyInstance) {
       id: updated.alert.id,
       status: updated.alert.status,
     })
+
+    // Пуш нотификации при потвърждаване на сигнала — не блокира отговора
+    if (status === 'confirmed') {
+      void notifyAlertConfirmed({
+        lat: Number(updated.alert.lat),
+        lon: Number(updated.alert.lon),
+      }).catch(err => req.log.error({ err }, '[push] notifyAlertConfirmed failed'))
+    }
+
     return updated.alert
   })
 }
