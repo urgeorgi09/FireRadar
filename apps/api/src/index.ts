@@ -19,6 +19,7 @@ import volunteerRoutes from './routes/volunteers.js'
 import adminRoutes  from './routes/admin.js'
 import sensorRoutes from './routes/sensors.js'
 import realtimeRoutes from './routes/realtime.js'
+import devRoutes    from './routes/dev.js'
 import { generateCells }   from './jobs/generateCells.js'
 import { importFires }     from './jobs/importFires.js'
 import { updateForecasts } from './jobs/updateForecasts.js'
@@ -102,6 +103,16 @@ await app.register(droneRoutes,  { prefix: '/drones' })
 await app.register(volunteerRoutes, { prefix: '/volunteers' })
 await app.register(adminRoutes,  { prefix: '/admin' })
 await app.register(sensorRoutes, { prefix: '/sensors' })
+
+// Dev-only seed endpoints — регистрират се само при нелокален стек
+if (process.env.NODE_ENV !== 'production') {
+  try {
+    await app.register(devRoutes, { prefix: '/dev' })
+    app.log.info('Dev seed endpoints регистрирани на /dev/*')
+  } catch (err) {
+    app.log.warn({ err }, 'Dev seed endpoints не са регистрирани (нелокална база?)')
+  }
+}
 
 app.get('/health', async () => ({ status: 'ok', time: new Date().toISOString() }))
 

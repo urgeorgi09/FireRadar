@@ -1,11 +1,11 @@
 /**
- * E2E тест: dispatcher логин → слоевете се зареждат →
+ * E2E UI тест: dispatcher логин → слоевете се зареждат →
  * abort без причина е блокиран → abort с причина изпраща заявка.
  *
- * Изисква работещ dev стек: `docker compose -p fireradar-dev up -d`
- * и зададени E2E_BASE_URL, E2E_DISPATCHER_EMAIL, E2E_DISPATCHER_PASSWORD.
+ * Работи с mock-нати API отговори — не изисква работещ стек.
+ * Playwright проект: "ui" (вж. playwright.config.ts).
  *
- * По подразбиране: http://admin.localhost:15174
+ * Изисква зададени E2E_DISPATCHER_EMAIL и E2E_DISPATCHER_PASSWORD.
  */
 import { test, expect, type Page } from '@playwright/test'
 

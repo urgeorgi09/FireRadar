@@ -206,6 +206,42 @@ export default async function adminRoutes(app: FastifyInstance) {
     return reply.status(201).send(result)
   })
 
+  // DELETE /admin/airspace/:id
+  //
+  // Твърдо изтриване (DELETE), не меко (is_active=false).
+  // Основание: airspace_zones няма FK от drone_missions или audit_log
+  // (те пазят zone id като TEXT в target_id, не като FK). Зоните
+  // изтичат сами по valid_until — мекото изтриване би дублирало
+  // тази логика. Ако в бъдеще се добави FK за история на
+  // блокирани dispatch-и, ще трябва миграция към ON DELETE SET NULL.
+  app.delete('/airspace/:id', async (req, reply) => {
+    const params = z.object({ id: z.coerce.number().int().positive() }).safeParse(req.params)
+    if (!params.success)
+      return reply.status(400).send({ error: 'Невалиден идентификатор на зона' })
+
+    const actor = req.user as { id: number; email: string }
+    const { id } = params.data
+    const result = await sql.begin(async tx => {
+      const [deleted] = await tx`
+        DELETE FROM airspace_zones
+        WHERE id = ${id}
+        RETURNING id, name, zone_type
+      `
+      if (!deleted) return null
+      await tx`
+        INSERT INTO audit_log (actor_id, actor_email, action, target_id, details)
+        VALUES (
+          ${actor.id}, ${actor.email}, 'airspace_notam_deleted', ${String(id)},
+          ${sql.json({ name: deleted.name, zone_type: deleted.zone_type })}
+        )
+      `
+      return deleted
+    })
+    if (!result)
+      return reply.status(404).send({ error: 'Зоната не е намерена' })
+    return result
+  })
+
   // ── Audit log ────────────────────────────────────────────────────────────
 
   app.get('/audit', async (req) => {
@@ -225,13 +261,30 @@ export default async function adminRoutes(app: FastifyInstance) {
 
   // ── Чакащи верификации ───────────────────────────────────────────────────
 
-  app.get('/pending-verifications', async () => {
+  app.get('/pending-verifications', async (req, reply) => {
+    const query = z.object({
+      status: z.enum(['pending', 'verified', 'all']).default('pending'),
+    }).safeParse(req.query)
+    if (!query.success) return reply.status(400).send({ error: 'Невалиден status параметър' })
+    const { status } = query.data
+
+    const volunteerFilter = status === 'pending'
+      ? sql`WHERE NOT vp.is_verified`
+      : status === 'verified'
+        ? sql`WHERE vp.is_verified`
+        : sql``
+    const operatorFilter = status === 'pending'
+      ? sql`WHERE NOT dop.is_verified`
+      : status === 'verified'
+        ? sql`WHERE dop.is_verified`
+        : sql``
+
     const volunteers = await sql`
       SELECT vp.user_id, u.email, vp.formation_name, vp.zzb_certificate_no,
              vp.is_verified, vp.verified_at
       FROM volunteer_profiles vp
       JOIN users u ON u.id = vp.user_id
-      WHERE NOT vp.is_verified
+      ${volunteerFilter}
       ORDER BY vp.user_id
     `
     const operators = await sql`
@@ -239,7 +292,7 @@ export default async function adminRoutes(app: FastifyInstance) {
              dop.license_expires_at, dop.is_verified
       FROM drone_operators dop
       JOIN users u ON u.id = dop.user_id
-      WHERE NOT dop.is_verified
+      ${operatorFilter}
       ORDER BY dop.user_id
     `
     return { volunteers, operators }

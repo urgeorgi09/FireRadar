@@ -225,7 +225,7 @@ export default function AdminPage() {
               ['Потвърдени', stats.confirmed_alerts],
               ['Сигнали от кули', stats.tower_alerts],
               ['Активни дронове', stats.active_drones],
-              ['Push абонати', stats.push_subscribers],
+              ['Push абонати', stats.push_subscribers === 0 ? 'няма абонати' : (stats.push_subscribers ?? '—')],
               ['Чакащи доброволци', stats.pending_volunteers],
               ['Чакащи оператори', stats.pending_operators],
             ].map(([lbl, val]) => (

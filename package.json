@@ -6,7 +6,9 @@
     "dev:api": "pnpm --filter @fireradar/shared build && pnpm --filter @fireradar/api dev",
     "dev:web": "pnpm --filter @fireradar/shared build && pnpm --filter @fireradar/web dev",
     "build": "pnpm -r build",
-    "test": "pnpm -r test",
+    "test": "pnpm --filter @fireradar/shared test && pnpm --filter @fireradar/api test && pnpm --filter @fireradar/web test",
+    "test:ui": "pnpm --filter @fireradar/e2e exec playwright test --project=ui",
+    "test:e2e": "pnpm --filter @fireradar/e2e exec playwright test --project=live",
     "lint": "pnpm --filter @fireradar/web lint"
   }
 }

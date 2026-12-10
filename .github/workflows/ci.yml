@@ -57,6 +57,12 @@ jobs:
       - name: Test API (unit and migration integration)
         run: pnpm --filter @fireradar/api test
 
+      - name: Typecheck API (includes test files)
+        run: pnpm --filter @fireradar/api typecheck
+
+      - name: Test web (hook unit tests)
+        run: pnpm --filter @fireradar/web test
+
       - name: Lint web
         run: pnpm --filter @fireradar/web lint
 
@@ -80,17 +86,95 @@ jobs:
           cat /tmp/api.log
           exit 1
 
+  e2e-ui:
+    runs-on: ubuntu-latest
+    needs: workspace-checks
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_DB: fireradar
+          POSTGRES_USER: fireradar
+          POSTGRES_PASSWORD: testpass123
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fireradar -d fireradar"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://fireradar:testpass123@localhost:5432/fireradar
+      # NODE_ENV не е production — Secure бисквитките не се запазват по HTTP
+      NODE_ENV: test
+      # JWT_SECRET се генерира в job-а, не е записан в репото
+      JWT_SECRET: ${{ secrets.CI_JWT_SECRET || 'e2e-ui-test-secret-key-32chars-min' }}
+      ALLOWED_ORIGINS: http://localhost:15174,http://admin.localhost:15174
+      PORT: "13002"
+      E2E_BASE_URL: http://admin.localhost:15174
+      E2E_DISPATCHER_EMAIL: dispatcher@e2e.test
+      E2E_DISPATCHER_PASSWORD: ${{ secrets.CI_DISPATCHER_PASSWORD || 'e2e-dispatcher-pass-14ch' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.13.1
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright browsers
+        run: pnpm --filter @fireradar/e2e exec playwright install --with-deps chromium
+
+      - name: Initialize PostGIS schema
+        run: |
+          PGPASSWORD=testpass123 psql \
+            -h localhost -U fireradar -d fireradar \
+            -c "CREATE EXTENSION IF NOT EXISTS pgcrypto;" \
+            -f apps/api/src/db/schema.sql
+
+      - name: Build workspace
+        run: pnpm -r build
+
+      - name: Start API
+        run: |
+          node apps/api/dist/index.js > /tmp/api-e2e.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl --fail --silent http://localhost:13002/health > /dev/null 2>&1 && break
+            sleep 2
+          done
+
+      - name: Start web (vite preview)
+        run: |
+          pnpm --filter @fireradar/web exec vite preview --port 15174 --host > /tmp/web-e2e.log 2>&1 &
+          sleep 3
+
+      - name: Run UI E2E tests (mocked API)
+        run: pnpm --filter @fireradar/e2e exec playwright test --project=ui
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-ui-report
+          path: e2e/test-results/
+
   mobile-check:
     runs-on: ubuntu-latest
     steps:
-      # There is no mobile app in the workspace yet; keep this job as a visible no-op.
       - name: Mobile checks pending
         run: echo "No mobile application exists yet; no-op until it is added."
 
   bridge-tests:
     runs-on: ubuntu-latest
     steps:
-      # The hardware bridge is only a Docker placeholder and has no source or tests yet.
       - name: Bridge tests pending
         run: echo "No hardware-bridge tests exist yet; no-op until implementation is added."
 
