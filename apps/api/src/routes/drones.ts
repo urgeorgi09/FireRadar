@@ -569,20 +569,47 @@ export default async function droneRoutes(app: FastifyInstance, options: DroneRo
   // POST /voronoi-sectors — only accessible by the bridge (service token) or dispatcher/admin.
   // The bridge sends its own drone snapshot; dispatchers query live sectors from the API.
   // Input is validated with strict limits to prevent expensive PostGIS computations.
+  //
+  // Authentication strategy:
+  //   1. If the Authorization header contains the configured API_SERVICE_TOKEN → bridge path.
+  //      This is determined by a constant-time token comparison, not by header format alone.
+  //      A Bearer JWT from a staff user will NOT match the service token and will fall through.
+  //   2. Otherwise → staff JWT path (dispatcher/admin via cookie or Bearer JWT).
+  //   3. Unauthenticated requests → 401.
+  //
+  // This prevents staff users with Bearer JWT from being incorrectly routed into the
+  // service-token path when their JWT happens to use the same "Bearer …" header format.
   app.post('/voronoi-sectors', async (req, reply) => {
-    // Allow either service-token auth (bridge) or staff JWT (dispatcher/admin)
+    const serviceToken = process.env.API_SERVICE_TOKEN
+    const isProduction = process.env.NODE_ENV === 'production'
     const auth = req.headers['authorization'] as string | undefined
-    const hasBearerHeader = typeof auth === 'string' && auth.startsWith('Bearer ')
-    const hasCookie = !!(req.cookies as Record<string, string>)?.access_token
+    const bearerToken = typeof auth === 'string' && auth.startsWith('Bearer ')
+      ? auth.slice(7)
+      : undefined
 
-    if (hasCookie || !hasBearerHeader) {
-      // Try staff auth path — requireActiveUser will send 401/403 if invalid
+    // Determine whether the caller is authenticating as the bridge service.
+    // We only enter the service-token path when the token actually matches — this
+    // prevents any Bearer JWT (staff or otherwise) from accidentally matching.
+    let isBridgeAuth = false
+    if (bearerToken && serviceToken) {
+      const tokBuf = Buffer.from(serviceToken, 'utf8')
+      const reqBuf = Buffer.from(bearerToken, 'utf8')
+      isBridgeAuth = tokBuf.length === reqBuf.length && timingSafeEqual(tokBuf, reqBuf)
+    } else if (bearerToken && !serviceToken && !isProduction) {
+      // Dev/test with no token configured: treat any Bearer as bridge auth
+      // (intentional dev bypass, same as requireServiceToken behaviour).
+      isBridgeAuth = true
+    }
+
+    if (isBridgeAuth) {
+      // Bridge service-token path: already authenticated above.
+      // Nothing further to check — fall through to body validation below.
+    } else {
+      // Staff JWT path (dispatcher/admin) — handles cookie, Bearer JWT, CSRF.
+      // requireActiveUser will send 401/403 if authentication/authorisation fails.
       const staffAuth = requireActiveUser(['dispatcher', 'admin'] as const)
       await staffAuth(req, reply)
       if (reply.sent) return
-    } else {
-      // Bearer token present — treat as bridge service-token request
-      if (!requireServiceToken(req, reply)) return
     }
 
     const bodySchema = z.object({

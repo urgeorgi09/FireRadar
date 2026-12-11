@@ -49,9 +49,41 @@ def _require(key: str) -> str:
     return value
 
 
+def _require_api_token_if_enabled(api_base_url: str) -> str:
+    """
+    Return API_SERVICE_TOKEN when API integration is enabled.
+
+    "Enabled" means API_BASE_URL points to a reachable service (the bridge
+    will actually call it). An empty or absent token is a configuration error
+    in that case — the bridge would silently send unauthenticated requests
+    that the API will reject, which is worse than a clear startup failure.
+
+    When API_BASE_URL is explicitly set to the empty string the caller has
+    opted out of API integration, so no token is required.
+
+    Token value is NEVER logged or included in the error message.
+    """
+    token = os.environ.get("API_SERVICE_TOKEN", "")
+    if not token:
+        # Only fail when the API integration is actually intended.
+        # We detect "disabled" integration by an empty API_BASE_URL.
+        effective_base = api_base_url.strip()
+        if effective_base:
+            raise RuntimeError(
+                "API_SERVICE_TOKEN is required when API_BASE_URL is set. "
+                "Set a strong secret token to authenticate the bridge with the API, "
+                "or set API_BASE_URL='' to disable API integration. "
+                "Do NOT use the token value in log output or error messages."
+            )
+    return token
+
+
 def load_config() -> BridgeConfig:
     endpoints_raw = os.environ.get("MAVLINK_ENDPOINTS", "tcp:sitl:5760")
     endpoints = [e.strip() for e in endpoints_raw.split(",") if e.strip()]
+
+    api_base_url = os.environ.get("API_BASE_URL", "http://api:3000")
+    api_service_token = _require_api_token_if_enabled(api_base_url)
 
     return BridgeConfig(
         mqtt_host=_require("MQTT_HOST"),
@@ -59,8 +91,8 @@ def load_config() -> BridgeConfig:
         mqtt_username=_require("MQTT_USERNAME"),
         mqtt_password=_require("MQTT_PASSWORD"),
         mqtt_client_id=os.environ.get("MQTT_CLIENT_ID", "fireradar-bridge"),
-        api_base_url=os.environ.get("API_BASE_URL", "http://api:3000"),
-        api_service_token=os.environ.get("API_SERVICE_TOKEN", ""),
+        api_base_url=api_base_url,
+        api_service_token=api_service_token,
         mavlink_endpoints=endpoints,
         allow_real_hardware=os.environ.get("ALLOW_REAL_HARDWARE", "false").lower() == "true",
         abort_mode=os.environ.get("ABORT_MODE", "RTL").upper(),

@@ -933,23 +933,71 @@ def train(df: pd.DataFrame):
         except Exception as e:
             print(f"  [WARN] Стар ONNX не може да се зареди: {e}")
 
-    # Нов модел — аблация
-    ablations, models, cal_scores_map = {}, {}, {}
+    # ── Validation data for model selection ─────────────────────────────────
+    # The validation set (2022-2023) is used EXCLUSIVELY to select the operational
+    # feature set. The test set (2024) is NOT touched until the final evaluation
+    # section below, so its metrics cannot influence any configuration decision.
+    val_usable_mask = val_mask & (df["fire"].to_numpy() >= 0)
+    val_df    = df[val_usable_mask]
+    y_val     = (val_df["fire"].to_numpy() == 1).astype(int)
+    val_prev  = float(y_val.mean()) if y_val.sum() > 0 else 0.0
+
+    # Calibration sample from train for percentile thresholds used in val selection
+    # (the same cal_df used later for test-set threshold reporting)
+    # This sample is from train only — no val/test information leaks in.
+
+    # Нов модел — аблация на валидационен набор
+    # Models are built on train+val (via early stopping on val), but feature set
+    # selection uses only val-set AUC. Test AUC is computed afterwards purely for
+    # reporting — it does NOT feed back into any decision.
+    ablations_val, ablations, models, cal_scores_map, val_scores_map = {}, {}, {}, {}, {}
     for name, feats in FEATURE_SETS.items():
         model = build_classifier(
             s_train[feats], (s_train["fire"]==1).astype(int),
             s_val[feats],   (s_val["fire"]==1).astype(int),
         )
+        # Validation AUC — used for model selection
+        v_probs = model.predict_proba(val_df[feats])[:,1]
+        val_scores_map[name] = v_probs
+        if len(np.unique(y_val)) == 2 and y_val.sum() >= 5:
+            ablations_val[name] = float(roc_auc_score(y_val, v_probs))
+        else:
+            ablations_val[name] = float("nan")
+
+        # Test-set scores — computed here but only used for final reporting below
         probs    = model.predict_proba(test_df[feats])[:,1]
         c_sc     = model.predict_proba(cal_df[feats])[:,1]
-        ablations[name]    = eval_on_test(y_test, probs, c_sc, prev, f"LightGBM/{name}")
-        models[name]       = model
+        ablations[name]      = eval_on_test(y_test, probs, c_sc, prev, f"LightGBM/{name}")
+        models[name]         = model
         cal_scores_map[name] = c_sc
 
-    # Избор на оперативна версия
+    # ── Operational version selection — VALIDATION AUC ONLY ──────────────────
+    # Use the validation-set AUC to choose between the two candidate feature sets.
+    # Test-set metrics are intentionally excluded from this decision.
     op_name  = "weather_fdi_lag"
     cal_name = "weather_fdi_lag_calendar"
-    sel_name = op_name if ablations[op_name]["auc"] >= ablations[cal_name]["auc"] - 0.02 else cal_name
+    op_val_auc  = ablations_val.get(op_name,  float("nan"))
+    cal_val_auc = ablations_val.get(cal_name, float("nan"))
+
+    import math
+    if math.isnan(op_val_auc) and math.isnan(cal_val_auc):
+        # Fallback when val has too few positives to compute AUC: prefer simpler model
+        sel_name = op_name
+        print(f"  [WARN] Недостатъчно positive в val — избираме {sel_name} по подразбиране (без AUC)")
+    elif math.isnan(op_val_auc):
+        sel_name = cal_name
+    elif math.isnan(cal_val_auc):
+        sel_name = op_name
+    else:
+        # Select op_name unless calendar features improve val AUC by more than 0.02
+        sel_name = op_name if op_val_auc >= cal_val_auc - 0.02 else cal_name
+
+    print(f"\n  Избор на оперативна версия (val AUC):")
+    for n in [op_name, cal_name]:
+        v = ablations_val.get(n, float("nan"))
+        marker = " ← ИЗБРАНО" if n == sel_name else ""
+        print(f"    {n}: val_AUC={v:.3f}{marker}")
+
     model    = models[sel_name]
     feats    = FEATURE_SETS[sel_name]
     c_sc     = cal_scores_map[sel_name]
@@ -1000,6 +1048,8 @@ def train(df: pd.DataFrame):
         "old_onnx":        old_onnx_result,
         "lgbm_selected":   ablations[sel_name],
         "ablations":       ablations,
+        "ablations_val":   {n: round(v, 3) for n, v in ablations_val.items()},
+        "selection_basis": "validation_auc",
         "matched_recall":  {k: round(v, 4) if isinstance(v, float) else v for k, v in matched.items()},
         "importance":      importance.round(1).to_dict(),
         "features":        feats,
@@ -1172,7 +1222,20 @@ def write_results(results: dict, threshold_stats: dict):
 | Precision | {fwi['precision']:.3f} | {mr.get('precision','—')} |
 | Recall | {fwi['recall']:.3f} | {mr.get('recall','—')} |
 
-## Аблация на признаците
+## Аблация — validation AUC (база за избор на оперативна версия)
+
+Оперативната версия се избира по валидационен AUC (2022-2023). Test AUC се изчислява след избора, само за справка.
+
+| Версия | Val AUC |
+|---|---:|
+{chr(10).join(
+    f"| {n} | {v:.3f} |" if not (isinstance(v, float) and v != v) else f"| {n} | — |"
+    for n, v in results.get('ablations_val', {}).items()
+)}
+
+Оперативна версия: `{results['operational_version']}` (избрана по **validation AUC**, не по test AUC)
+
+## Аблация — test AUC (само за справка, не влияе на избора)
 
 | Версия | AUC | 95% CI | Precision | Recall |
 |---|---:|---|---:|---:|
@@ -1181,7 +1244,7 @@ def write_results(results: dict, threshold_stats: dict):
     for n, m in results['ablations'].items()
 )}
 
-Оперативна версия: `{results['operational_version']}`
+Оперативна версия: `{results['operational_version']}` (избрана по **validation AUC**, не по test AUC)
 
 ## Сезонни метрики (тест 2024)
 

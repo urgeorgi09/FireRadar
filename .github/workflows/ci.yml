@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - feat/monorepo-v2
   pull_request:
 
 jobs:
@@ -166,11 +168,9 @@ jobs:
           name: playwright-ui-report
           path: e2e/test-results/
 
-  mobile-check:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Mobile checks pending
-        run: echo "No mobile application exists yet; no-op until it is added."
+  # NOTE: mobile-check was removed — there is no mobile application yet.
+  # The job will be re-added when a mobile app is introduced.
+  # A no-op job that always passes is misleading and was removed per audit findings.
 
   bridge-tests:
     runs-on: ubuntu-latest
@@ -180,6 +180,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Cache pip packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: bridge-pip-${{ runner.os }}-${{ hashFiles('services/hardware-bridge/pyproject.toml') }}
+          restore-keys: |
+            bridge-pip-${{ runner.os }}-
 
       - name: Install bridge dependencies
         run: |
@@ -200,6 +208,14 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Cache pip packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ml-pip-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+          restore-keys: |
+            ml-pip-${{ runner.os }}-
+
       - name: Install ML dependencies
         run: pip install -r requirements.txt
 
@@ -208,7 +224,7 @@ jobs:
 
   docker-builds:
     runs-on: ubuntu-latest
-    needs: [workspace-checks, mobile-check, bridge-tests, ml-tests]
+    needs: [workspace-checks, bridge-tests, ml-tests]
     steps:
       - uses: actions/checkout@v4
 

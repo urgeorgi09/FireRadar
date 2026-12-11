@@ -61,6 +61,8 @@ class APIClient:
         """
         PATCH /drones/<drone_id>/telemetry
         Returns True on success.
+        A 409 would mean the telemetry was already applied with a newer timestamp;
+        treat it as success (idempotent update).
         """
         body: dict = {}
         if battery_pct is not None:
@@ -71,26 +73,37 @@ class APIClient:
             f"/drones/{drone_id}/telemetry",
             body,
             method="PATCH",
+            treat_409_as_success=True,
         )
 
     def mark_drone_lost(self, drone_id: int, sysid: int, reason: str = "heartbeat_timeout") -> bool:
         """
         POST /drones/<drone_id>/lost — signals that this drone stopped sending heartbeats.
         Returns True on success.
+        A 409 here means the drone was already marked lost (idempotent).
         """
         return self._post_with_retry(
             f"/drones/{drone_id}/lost",
             {"sysid": sysid, "reason": reason},
+            treat_409_as_success=True,
         )
 
     def ack_mission(self, mission_id: int, success: bool, detail: str = "") -> bool:
         """
         POST /drones/missions/<mission_id>/bridge-ack
         Returns True on success.
+
+        409 semantics:
+          - success=True: a duplicate ACK for an already-acknowledged mission is
+            idempotent — treat 409 as success.
+          - success=False: a failed-mission report is not idempotent; a 409 means
+            the API's state machine refused the transition. Return False so the
+            caller knows the failure was not recorded.
         """
         return self._post_with_retry(
             f"/drones/missions/{mission_id}/bridge-ack",
             {"success": success, "detail": detail},
+            treat_409_as_success=success,  # only treat 409 as success for positive ACKs
         )
 
     # ── Internal ──────────────────────────────────────────────────────────────
@@ -101,6 +114,7 @@ class APIClient:
         body: dict,
         method: str = "POST",
         retries: int = _MAX_RETRIES,
+        treat_409_as_success: bool = False,
     ) -> bool:
         for attempt in range(1, retries + 1):
             try:
@@ -109,9 +123,20 @@ class APIClient:
                 if resp.status_code < 300:
                     return True
                 if resp.status_code == 409:
-                    # Idempotent conflict — log but do not retry
-                    logger.info("API %s %s returned 409 (idempotent)", method, path)
-                    return True
+                    if treat_409_as_success:
+                        # Idempotent conflict: the resource is already in the
+                        # desired state (e.g. duplicate mission acknowledgement).
+                        logger.info("API %s %s returned 409 (idempotent — treated as success)", method, path)
+                        return True
+                    else:
+                        # Non-idempotent conflict: a 409 means the operation
+                        # was not applied (e.g. state machine refused a transition).
+                        # Log it and return False so the caller can handle it.
+                        logger.warning(
+                            "API %s %s → 409 (conflict — operation was not applied): %s",
+                            method, path, resp.text[:200],
+                        )
+                        return False
                 logger.warning(
                     "API %s %s → %d (attempt %d/%d): %s",
                     method, path, resp.status_code, attempt, retries, resp.text[:200],

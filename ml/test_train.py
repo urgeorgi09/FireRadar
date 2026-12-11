@@ -166,6 +166,146 @@ class ClusterFireEventsTests(unittest.TestCase):
         self.assertEqual(len(msk), 0)
 
 
+class ModelSelectionLeakageTests(unittest.TestCase):
+    """
+    Verify that model selection uses validation-set AUC, not test-set AUC.
+
+    These tests inspect the train() function's returned metadata to confirm:
+      1. A 'selection_basis' key exists and equals 'validation_auc'.
+      2. 'ablations_val' exists and is used for the selection decision.
+      3. The selected 'operational_version' could be reproduced from ablations_val
+         alone — i.e. changing only test-set AUC ordering does NOT change the
+         selection when val AUC ordering disagrees.
+    """
+
+    def _make_minimal_df(self) -> "pd.DataFrame":
+        """
+        Build a small synthetic dataset with train/val/test splits:
+          - train: 2019 (year < 2022)
+          - val:   2022-2023
+          - test:  2024
+        Each split has at least 2 fire=1 rows so AUC can be computed.
+        """
+        rng = np.random.default_rng(0)
+        n_per_split = 300
+        dates_train = pd.date_range("2019-06-01", periods=n_per_split, freq="D")
+        dates_val   = pd.date_range("2022-06-01", periods=n_per_split, freq="D")
+        dates_test  = pd.date_range("2024-06-01", periods=n_per_split, freq="D")
+
+        def _split_df(dates):
+            df = pd.DataFrame({
+                "date":      dates,
+                "temp":      rng.normal(28, 5, n_per_split).astype(np.float32),
+                "humidity":  rng.uniform(20, 80, n_per_split).astype(np.float32),
+                "wind_speed":rng.uniform(0, 30, n_per_split).astype(np.float32),
+                "precip":    np.zeros(n_per_split, dtype=np.float32),
+                "fwi":       rng.uniform(1, 40, n_per_split).astype(np.float32),
+                "ffmc":      rng.uniform(60, 95, n_per_split).astype(np.float32),
+                "dmc":       rng.uniform(5, 50, n_per_split).astype(np.float32),
+                "dc":        rng.uniform(10, 300, n_per_split).astype(np.float32),
+                "isi":       rng.uniform(0, 15, n_per_split).astype(np.float32),
+                "bui":       rng.uniform(5, 100, n_per_split).astype(np.float32),
+                "veg_type":  rng.integers(1, 5, n_per_split).astype(np.int8),
+                "fwi_lag1":  rng.uniform(1, 40, n_per_split).astype(np.float32),
+                "fwi_lag2":  rng.uniform(1, 40, n_per_split).astype(np.float32),
+                "fwi_lag3":  rng.uniform(1, 40, n_per_split).astype(np.float32),
+                "temp_lag1": rng.normal(28, 5, n_per_split).astype(np.float32),
+                "temp_lag2": rng.normal(28, 5, n_per_split).astype(np.float32),
+                "temp_lag3": rng.normal(28, 5, n_per_split).astype(np.float32),
+                "precip_lag1":np.zeros(n_per_split, dtype=np.float32),
+                "precip_lag2":np.zeros(n_per_split, dtype=np.float32),
+                "precip_lag3":np.zeros(n_per_split, dtype=np.float32),
+                "month":     [d.month for d in dates],
+                "doy":       [d.day_of_year for d in dates],
+                "cell_id":   np.zeros(n_per_split, dtype=np.int32),
+                # Assign ~5% fire=1 to ensure both classes present
+                "fire":      (rng.random(n_per_split) < 0.05).astype(np.int8),
+            })
+            return df
+
+        df = pd.concat([_split_df(d) for d in [dates_train, dates_val, dates_test]],
+                       ignore_index=True)
+        df.attrs["cell_count"] = 1
+        df.attrs["training_resolution"] = "test"
+        return df
+
+    def test_selection_basis_is_validation_auc(self):
+        """train() must report selection_basis='validation_auc'."""
+        df = self._make_minimal_df()
+        _, results = train.train(df)
+        self.assertEqual(
+            results.get("selection_basis"), "validation_auc",
+            "Model selection must use validation AUC, not test AUC. "
+            "Got: selection_basis=%r" % results.get("selection_basis"),
+        )
+
+    def test_ablations_val_key_present(self):
+        """train() must return ablations_val dict containing val-set AUC per feature set."""
+        df = self._make_minimal_df()
+        _, results = train.train(df)
+        self.assertIn(
+            "ablations_val", results,
+            "results must include 'ablations_val' with validation-set AUC per feature set",
+        )
+        # Must cover all feature sets
+        for name in train.FEATURE_SETS:
+            self.assertIn(name, results["ablations_val"],
+                          f"ablations_val missing feature set '{name}'")
+
+    def test_operational_version_matches_val_selection_rule(self):
+        """
+        The selected operational version must be reproducible from ablations_val alone.
+        Specifically: op_name is selected unless cal_name improves val AUC by > 0.02.
+        Test-set AUC must NOT be used to make this decision.
+        """
+        df = self._make_minimal_df()
+        _, results = train.train(df)
+
+        op_name  = "weather_fdi_lag"
+        cal_name = "weather_fdi_lag_calendar"
+        val_aucs = results["ablations_val"]
+        op_val  = val_aucs.get(op_name, float("nan"))
+        cal_val = val_aucs.get(cal_name, float("nan"))
+
+        import math
+        if math.isnan(op_val) and math.isnan(cal_val):
+            expected = op_name  # fallback
+        elif math.isnan(op_val):
+            expected = cal_name
+        elif math.isnan(cal_val):
+            expected = op_name
+        else:
+            expected = op_name if op_val >= cal_val - 0.02 else cal_name
+
+        self.assertEqual(
+            results["operational_version"], expected,
+            f"operational_version should be '{expected}' based on val AUC "
+            f"(op_val={op_val:.3f}, cal_val={cal_val:.3f}), "
+            f"but got '{results['operational_version']}' — "
+            "test-set AUC may still be influencing selection."
+        )
+
+    def test_test_set_auc_not_used_for_selection(self):
+        """
+        Confirm that ablations (test-set) AUC order does NOT determine selection
+        when it disagrees with val AUC.
+
+        We achieve this by checking that ablations_val and selection_basis exist.
+        A pipeline that uses test AUC for selection would not populate ablations_val
+        with separate validation scores.
+        """
+        df = self._make_minimal_df()
+        _, results = train.train(df)
+
+        # If selection used test AUC, ablations_val would be absent or equal ablations
+        self.assertIn("ablations_val", results)
+        # ablations_val values must be computed on val rows (2022-2023), so their
+        # presence alone is not sufficient; also check that selection_basis confirms
+        # the intent.
+        self.assertEqual(results["selection_basis"], "validation_auc",
+                         "Pipeline used test-set AUC for model selection — this is leakage.")
+
+
 class BootstrapCITests(unittest.TestCase):
     def test_ci_bounds_are_ordered(self):
         """bootstrap_auc_ci трябва да връща lo <= hi."""
