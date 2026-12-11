@@ -43,3 +43,5 @@ ml/__pycache__/
 ml/*.pkl
 
 *.tar.gz
+
+docker-compose.override.yml
