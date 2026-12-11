@@ -2,7 +2,8 @@
  * Dev-only endpoints — изключително за локален E2E стек.
  *
  * НИКОГА не се регистрира при NODE_ENV=production или ако DATABASE_URL
- * не сочи към localhost / 127.0.0.1.  Проверката е в index.ts.
+ * не сочи към доверен хост.  Проверките са в assertLocalhostDatabase()
+ * и в devGuard() (loopback / DEV_SEED_KEY).
  *
  * POST /dev/tower-alert
  *   Вмъква tower_alert с точно зададени координати (не случаен jitter).
@@ -12,28 +13,71 @@
  * DELETE /dev/tower-alert/:id
  *   Изтрива tower_alert по id (cleanup след тест).
  */
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import { z } from 'zod'
 import sql from '../db/client.js'
 
-function assertLocalhostDatabase() {
-  const url = process.env.DATABASE_URL ?? ''
-  const isLocal =
-    url.includes('localhost') ||
-    url.includes('127.0.0.1') ||
-    url.includes('@db:') ||      // docker-compose service name
-    url.includes('@postgres:')   // common compose alias
-  if (!isLocal) {
+/** Доверени хостове за DATABASE_URL. */
+const TRUSTED_DB_HOSTS = new Set(['localhost', '127.0.0.1', '::1', 'db', 'postgres'])
+
+/**
+ * Парсира DATABASE_URL с new URL() и сравнява точния hostname
+ * (без порт, без path) срещу TRUSTED_DB_HOSTS.
+ *
+ * Хвърля при:
+ *  - невалиден URL
+ *  - hostname извън доверения списък
+ *    (включително подвеждащ като postgres://u:p@evil.com/db?host=localhost)
+ */
+export function assertLocalhostDatabase(): void {
+  const raw = process.env.DATABASE_URL ?? ''
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    throw new Error(
+      `Dev seed endpoint отказва: DATABASE_URL не е валиден URL. ` +
+      `Текуща стойност (без креденшъли): ${raw.replace(/:\/\/[^@]+@/, '://<creds>@')}`,
+    )
+  }
+
+  // new URL() обгражда IPv6 адреси в скоби: "[::1]" → премахваме ги
+  const rawHost = parsed.hostname.toLowerCase()
+  const host = rawHost.startsWith('[') && rawHost.endsWith(']')
+    ? rawHost.slice(1, -1)
+    : rawHost
+  if (!TRUSTED_DB_HOSTS.has(host)) {
     throw new Error(
       `Dev seed endpoint отказва при нелокален DATABASE_URL. ` +
-      `DATABASE_URL трябва да сочи към localhost, 127.0.0.1, @db или @postgres. ` +
-      `Текуща стойност: ${url.replace(/:\/\/[^@]+@/, '://<creds>@')}`,
+      `Hostname "${host}" не е в доверения списък: ${[...TRUSTED_DB_HOSTS].join(', ')}. ` +
+      `Текуща стойност (без креденшъли): ${raw.replace(/:\/\/[^@]+@/, '://<creds>@')}`,
     )
   }
 }
 
+/**
+ * Prehandler: пропуска заявки само ако идват от loopback (127.0.0.1 / ::1)
+ * или носят валиден DEV_SEED_KEY в заглавието X-Dev-Key.
+ * При всички останали случаи връща 404 (не 401/403, за да не се издава
+ * наличието на маршрута).
+ */
+async function devGuard(req: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const ip = req.ip
+
+  // Loopback IPv4 и IPv6
+  if (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1') return
+
+  const key = process.env.DEV_SEED_KEY
+  if (key && key.length > 0 && req.headers['x-dev-key'] === key) return
+
+  await reply.status(404).send({ error: 'Not found' })
+}
+
 export default async function devRoutes(app: FastifyInstance) {
   assertLocalhostDatabase()
+
+  // Прилагаме guard към всички маршрути в плъгина
+  app.addHook('preHandler', devGuard)
 
   // POST /dev/tower-alert — seed детерминиран сигнал от кула
   app.post('/tower-alert', async (req, reply) => {

@@ -7,6 +7,11 @@
  * Ако липсва env var → test.skip с ясно съобщение.
  */
 import { test, expect, type APIRequestContext } from '@playwright/test'
+function requireEnv(name: string): string {
+  const value = process.env[name]
+  if (!value) throw new Error(`Липсва променлива на средата ${name}`)
+  return value
+}
 
 // ── Guard: забранява насочване към production ─────────────────────────────────
 
@@ -182,184 +187,127 @@ test('admin създава NOTAM зона и я изтрива', async ({ reques
 //
 // При всяка липсваща предпоставка тестът ПАДА с ясна грешка, не се пропуска.
 
-let notamZoneId: number | null = null
-let seedAlertId:  number | null = null
+test.describe('NOTAM dispatch', () => {
+  let notamZoneId: number | null = null
+  let seedAlertId: number | null = null
 
-// Координати на точка ВЪТРЕ в зоната (23.27–23.30 × 42.64–42.67)
-const ALERT_LAT = 42.655
-const ALERT_LON = 23.285
+  // Точка ВЪТРЕ в зоната (23.27–23.30 × 42.64–42.67)
+  const ALERT_LAT = 42.655
+  const ALERT_LON = 23.285
 
-test.beforeAll(async ({ request }) => {
-  const adminEmail    = process.env.E2E_ADMIN_EMAIL
-  const adminPassword = process.env.E2E_ADMIN_PASSWORD
-  if (!adminEmail || !adminPassword) return   // тестът ще провали envOrSkip по-долу
+  test.beforeAll(async ({ request }) => {
+    const adminEmail    = requireEnv('E2E_ADMIN_EMAIL')
+    const adminPassword = requireEnv('E2E_ADMIN_PASSWORD')
+    const devKey        = requireEnv('E2E_DEV_SEED_KEY')
 
-  const { csrfToken } = await apiLogin(request, adminEmail, adminPassword)
+    const { csrfToken } = await apiLogin(request, adminEmail, adminPassword)
 
-  // 1. Създаваме NOTAM зона (Sofia bbox)
-  const zoneName = `E2E-NOTAM-DISPATCH-${Date.now()}`
-  const geometry = {
-    type: 'Polygon',
-    coordinates: [[
-      [23.27, 42.64],
-      [23.30, 42.64],
-      [23.30, 42.67],
-      [23.27, 42.67],
-      [23.27, 42.64],
-    ]],
-  }
-  const validUntil = new Date(Date.now() + 3_600_000).toISOString()
-  const zoneRes = await request.post(`${API_URL}/admin/airspace`, {
-    data: { name: zoneName, geometry, valid_until: validUntil },
-    headers: { 'X-CSRF-Token': csrfToken },
-  })
-  if (!zoneRes.ok()) {
-    throw new Error(
-      `beforeAll: не може да се създаде NOTAM зона — ${zoneRes.status()} ${await zoneRes.text()}`,
-    )
-  }
-  const zone = await zoneRes.json() as { id: number }
-  notamZoneId = zone.id
-
-  // 2. Намираме кула за seed alert — взимаме първата налична
-  const towersRes = await request.get(`${API_URL}/towers`)
-  if (!towersRes.ok()) {
-    throw new Error(`beforeAll: не може да се извлекат кулите — ${towersRes.status()}`)
-  }
-  const towers = await towersRes.json() as Array<{ id: number }>
-  if (towers.length === 0) {
-    throw new Error(
-      'beforeAll: в базата няма кули. Увери се, че seed.sql е изпълнен (npm run db:seed или migrate).',
-    )
-  }
-
-  // 3. Вмъкваме tower_alert на точна позиция ВЪТРЕ в NOTAM зоната чрез dev seed endpoint
-  //    Не използваме /sensors/simulate, защото той добавя jitter и може да излезе от зоната.
-  const seedRes = await request.post(`${API_URL}/dev/tower-alert`, {
-    data: {
-      tower_id:   towers[0].id,
-      lat:        ALERT_LAT,
-      lon:        ALERT_LON,
-      confidence: 0.95,
-    },
-  })
-  if (!seedRes.ok()) {
-    throw new Error(
-      `beforeAll: dev seed endpoint върна грешка — ${seedRes.status()} ${await seedRes.text()}. ` +
-      'Провери дали NODE_ENV != production и дали /dev/tower-alert е регистриран.',
-    )
-  }
-  const seedBody = await seedRes.json() as { alert: { id: number } }
-  seedAlertId = seedBody.alert.id
-})
-
-test.afterAll(async ({ request }) => {
-  const adminEmail    = process.env.E2E_ADMIN_EMAIL
-  const adminPassword = process.env.E2E_ADMIN_PASSWORD
-  if (!adminEmail || !adminPassword) return
-
-  const { csrfToken } = await apiLogin(request, adminEmail, adminPassword)
-
-  // Изтриваме NOTAM зоната дори ако тестът е паднал
-  if (notamZoneId) {
-    await request.delete(`${API_URL}/admin/airspace/${notamZoneId}`, {
+    // 1. NOTAM зона
+    const geometry = {
+      type: 'Polygon',
+      coordinates: [[
+        [23.27, 42.64], [23.30, 42.64], [23.30, 42.67], [23.27, 42.67], [23.27, 42.64],
+      ]],
+    }
+    const zoneRes = await request.post(`${API_URL}/admin/airspace`, {
+      data: {
+        name: `E2E-NOTAM-DISPATCH-${Date.now()}`,
+        geometry,
+        valid_until: new Date(Date.now() + 3_600_000).toISOString(),
+      },
       headers: { 'X-CSRF-Token': csrfToken },
     })
-    notamZoneId = null
-  }
+    if (!zoneRes.ok()) {
+      throw new Error(`beforeAll: не може да се създаде NOTAM зона — ${zoneRes.status()} ${await zoneRes.text()}`)
+    }
+    notamZoneId = (await zoneRes.json() as { id: number }).id
 
-  // Изтриваме seed tower_alert
-  if (seedAlertId) {
-    await request.delete(`${API_URL}/dev/tower-alert/${seedAlertId}`)
-    seedAlertId = null
-  }
-})
+    // 2. Кула за seed сигнала
+    const towersRes = await request.get(`${API_URL}/towers`)
+    if (!towersRes.ok()) throw new Error(`beforeAll: кулите не се извличат — ${towersRes.status()}`)
+    const towers = await towersRes.json() as Array<{ id: number }>
+    if (towers.length === 0) throw new Error('beforeAll: в базата няма кули.')
 
-test('dispatch в активна NOTAM зона → 409 с zone в отговора', async ({ request }) => {
-  const dispEmail    = envOrSkip('E2E_DISPATCHER_EMAIL')
-  const dispPassword = envOrSkip('E2E_DISPATCHER_PASSWORD')
-  const adminEmail   = envOrSkip('E2E_ADMIN_EMAIL')
-  envOrSkip('E2E_ADMIN_PASSWORD')  // само проверка за наличие
-
-  // Тестът ПАДА (не се пропуска) ако beforeAll не е успял
-  if (!notamZoneId) {
-    throw new Error(
-      'NOTAM зоната не е създадена в beforeAll. ' +
-      'Провери admin credentials (E2E_ADMIN_EMAIL / E2E_ADMIN_PASSWORD) и API достъпността.',
-    )
-  }
-  if (!seedAlertId) {
-    throw new Error(
-      'Seed tower_alert не е създаден в beforeAll. ' +
-      'Провери дали /dev/tower-alert е достъпен (NODE_ENV != production) и дали има кули в базата.',
-    )
-  }
-
-  // 1. Dispatcher логин
-  const { csrfToken: dispCsrf } = await apiLogin(request, dispEmail, dispPassword)
-
-  // 2. Намираме idle recon дрон — тестът ПАДА ако няма (seed.sql трябва да е изпълнен)
-  const dronesRes = await request.get(`${API_URL}/drones`)
-  expect(dronesRes.ok(), `GET /drones върна ${dronesRes.status()}`).toBeTruthy()
-  const drones = await dronesRes.json() as Array<{ id: number; status: string; type: string }>
-  const idleDrone = drones.find(d => d.status === 'idle' && d.type === 'recon')
-  if (!idleDrone) {
-    throw new Error(
-      'Няма idle recon дрон в базата. ' +
-      'Увери се, че seed.sql е изпълнен и никой предишен тест не е оставил дронове заети.',
-    )
-  }
-
-  // 3. Dispatch към seed tower_alert — точката е вътре в NOTAM зоната → 409
-  const dispatchRes = await request.post(`${API_URL}/drones/dispatch/recon`, {
-    data: { tower_alert_id: seedAlertId },
-    headers: { 'X-CSRF-Token': dispCsrf },
+    // 3. Сигнал точно вътре в зоната
+    const seedRes = await request.post(`${API_URL}/dev/tower-alert`, {
+      headers: { 'X-Dev-Key': devKey },
+      data: { tower_id: towers[0].id, lat: ALERT_LAT, lon: ALERT_LON, confidence: 0.95 },
+    })
+    if (!seedRes.ok()) {
+      throw new Error(`beforeAll: dev seed върна ${seedRes.status()} ${await seedRes.text()}`)
+    }
+    seedAlertId = (await seedRes.json() as { alert: { id: number } }).alert.id
   })
 
-  expect(dispatchRes.status()).toBe(409)
-  const body = await dispatchRes.json() as { error: string; zone?: { id: number; name: string } }
+  test.afterAll(async ({ request }) => {
+    const adminEmail    = process.env.E2E_ADMIN_EMAIL
+    const adminPassword = process.env.E2E_ADMIN_PASSWORD
+    const devKey        = process.env.E2E_DEV_SEED_KEY
+    if (!adminEmail || !adminPassword) return
 
-  // Отговорът трябва да идентифицира блокиращата зона
-  expect(body, 'Отговорът трябва да съдържа поле zone').toHaveProperty('zone')
-  expect(body.zone?.id, 'zone.id трябва да съвпада с NOTAM зоната').toBe(notamZoneId)
-  expect(body.zone?.name, 'zone.name трябва да е зададено').toBeTruthy()
+    const { csrfToken } = await apiLogin(request, adminEmail, adminPassword)
 
-  // 4. Дронът трябва да остане idle — базата не е мутирана
-  const dronesAfterRes = await request.get(`${API_URL}/drones`)
-  expect(dronesAfterRes.ok()).toBeTruthy()
-  const dronesAfter = await dronesAfterRes.json() as Array<{ id: number; status: string; type: string }>
-  const droneAfter = dronesAfter.find(d => d.id === idleDrone.id)
-  expect(droneAfter?.status, `Дрон ${idleDrone.id} трябва да остане idle след отказания dispatch`).toBe('idle')
+    if (notamZoneId) {
+      await request.delete(`${API_URL}/admin/airspace/${notamZoneId}`, {
+        headers: { 'X-CSRF-Token': csrfToken },
+      })
+      notamZoneId = null
+    }
+    if (seedAlertId && devKey) {
+      await request.delete(`${API_URL}/dev/tower-alert/${seedAlertId}`, {
+        headers: { 'X-Dev-Key': devKey },
+      })
+      seedAlertId = null
+    }
+  })
 
-  // 5. Нова мисия за дрона не трябва да е записана
-  //    Четем audit_log като admin — ако dispatch_drone е записан СЛЕД нашия dispatch, тестът пада.
-  //    Използваме admin credentials за /admin/audit
-  const { csrfToken: adminCsrf } = await apiLogin(request, adminEmail, process.env.E2E_ADMIN_PASSWORD!)
-  const auditRes = await request.get(`${API_URL}/admin/audit?limit=20`)
-  expect(auditRes.ok(), `GET /admin/audit върна ${auditRes.status()}`).toBeTruthy()
-  const auditRows = await auditRes.json() as Array<{
-    action: string
-    details: { target_type?: string; target_id?: number; zone?: { id: number } } | null
-  }>
+  test('dispatch в активна NOTAM зона → 409 с zone в отговора', async ({ request }) => {
+    const dispEmail    = requireEnv('E2E_DISPATCHER_EMAIL')
+    const dispPassword = requireEnv('E2E_DISPATCHER_PASSWORD')
 
-  // Трябва да има dispatch_blocked_airspace за нашата зона
-  const blocked = auditRows.find(
-    r => r.action === 'dispatch_blocked_airspace' &&
-         r.details?.zone?.id === notamZoneId,
-  )
-  expect(
-    blocked,
-    `audit_log трябва да съдържа dispatch_blocked_airspace за зона ${notamZoneId}`,
-  ).toBeTruthy()
+    expect(notamZoneId, 'NOTAM зоната не е създадена в beforeAll').not.toBeNull()
+    expect(seedAlertId, 'Seed сигналът не е създаден в beforeAll').not.toBeNull()
 
-  // НЕ трябва да има dispatch_drone за нашия idle дрон след тази заявка
-  const dispatched = auditRows.find(
-    r => r.action === 'dispatch_drone' &&
-         typeof r.details === 'object' && r.details !== null &&
-         (r.details as { tower_alert_id?: number }).tower_alert_id === seedAlertId,
-  )
-  expect(
-    dispatched,
-    `audit_log НЕ трябва да съдържа dispatch_drone за tower_alert ${seedAlertId}`,
-  ).toBeUndefined()
+    const { csrfToken: dispCsrf } = await apiLogin(request, dispEmail, dispPassword)
+
+    // Свободен recon дрон
+    const dronesRes = await request.get(`${API_URL}/drones`)
+    expect(dronesRes.ok(), `GET /drones върна ${dronesRes.status()}`).toBeTruthy()
+    const drones = await dronesRes.json() as Array<{ id: number; status: string; type: string }>
+    const idleDrone = drones.find(d => d.status === 'idle' && d.type === 'recon')
+    expect(idleDrone, 'Няма idle recon дрон в базата').toBeTruthy()
+
+    // Dispatch в зоната → 409
+    const dispatchRes = await request.post(`${API_URL}/drones/dispatch/recon`, {
+      data: { tower_alert_id: seedAlertId },
+      headers: { 'X-CSRF-Token': dispCsrf },
+    })
+    expect(dispatchRes.status()).toBe(409)
+    const body = await dispatchRes.json() as { error: string; zone?: { id: number; name: string } }
+    expect(body, 'Отговорът трябва да съдържа zone').toHaveProperty('zone')
+    expect(body.zone?.id).toBe(notamZoneId)
+    expect(body.zone?.name).toBeTruthy()
+
+    // Дронът остава idle
+    const afterRes = await request.get(`${API_URL}/drones`)
+    const after = await afterRes.json() as Array<{ id: number; status: string }>
+    expect(after.find(d => d.id === idleDrone!.id)?.status).toBe('idle')
+
+    // audit_log: като admin (логинът презаписва бисквитките на dispatcher; dispatch вече е минал)
+    await apiLogin(request, requireEnv('E2E_ADMIN_EMAIL'), requireEnv('E2E_ADMIN_PASSWORD'))
+    const auditRes = await request.get(`${API_URL}/admin/audit?limit=20`)
+    expect(auditRes.ok(), `GET /admin/audit върна ${auditRes.status()}`).toBeTruthy()
+    const rows = await auditRes.json() as Array<{
+      action: string
+      details: { zone?: { id: number }; tower_alert_id?: number } | null
+    }>
+    expect(
+      rows.find(r => r.action === 'dispatch_blocked_airspace' && r.details?.zone?.id === notamZoneId),
+      `audit_log трябва да съдържа dispatch_blocked_airspace за зона ${notamZoneId}`,
+    ).toBeTruthy()
+    expect(
+      rows.find(r => r.action === 'dispatch_drone' && r.details?.tower_alert_id === seedAlertId),
+      'audit_log не трябва да съдържа dispatch_drone за този сигнал',
+    ).toBeUndefined()
+  })
 })

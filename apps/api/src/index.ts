@@ -106,7 +106,11 @@ await app.register(adminRoutes,  { prefix: '/admin' })
 await app.register(sensorRoutes, { prefix: '/sensors' })
 await app.register(pushRoutes,  { prefix: '/push' })
 
-// Dev-only seed endpoints — регистрират се само при нелокален стек
+// Dev-only seed endpoints — два слоя защита:
+//   1. NODE_ENV !== 'production': плъгинът изобщо не се зарежда в production.
+//   2. assertLocalhostDatabase() вътре в devRoutes: хвърля при нелокален DATABASE_URL
+//      (hostname се парсира с new URL() — подвеждащи query-param трикове не минават).
+//   3. devGuard preHandler: заявки от не-loopback адрес без валиден DEV_SEED_KEY → 404.
 if (process.env.NODE_ENV !== 'production') {
   try {
     await app.register(devRoutes, { prefix: '/dev' })
