@@ -40,6 +40,27 @@ if (!jwtSecret || jwtSecret.length < 32) {
   process.exit(1)
 }
 
+// Service token validation — fail closed in production
+const serviceToken = process.env.API_SERVICE_TOKEN
+if (process.env.NODE_ENV === 'production') {
+  if (!serviceToken) {
+    console.error(
+      'FATAL: API_SERVICE_TOKEN е незададен в production. ' +
+      'Bridge-facing endpoints (/drones/telemetry, /lost, /missions/:id/bridge-ack) ' +
+      'ще отказват всички заявки. Задай токен в .env или спри bridge услугата.'
+    )
+    // We log the error but do NOT exit — the bridge endpoints themselves fail closed.
+    // Exiting here would take down the entire API if the bridge is not deployed.
+  }
+} else {
+  if (!serviceToken) {
+    console.warn(
+      'WARN: API_SERVICE_TOKEN не е зададен (не-production среда). ' +
+      'Bridge-facing endpoints са достъпни без токен — задай в .env за реален тест.'
+    )
+  }
+}
+
 const trustedProxies = process.env.TRUST_PROXY?.split(',').map(value => value.trim()).filter(Boolean) ?? []
 const app = Fastify({
   logger: {

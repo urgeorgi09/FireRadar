@@ -154,3 +154,40 @@
 ## Екипни акаунти
 
 Seed-ът не съдържа тестови логини. Създай или обнови администратор и диспечер с `npm run provision:users`; паролите се подават чрез `ADMIN_PASSWORD` и `DISPATCHER_PASSWORD`.
+
+---
+
+## Ремедиация 2026-12-11
+
+### Сигурност
+
+- [x] **`requireServiceToken` — fail closed в production**: Оригиналната функция връщаше `true` при липсващ `API_SERVICE_TOKEN` (отворена за всички). Поправено: в production без токен → 401. В dev без токен → allow (явно opt-in). Добавено constant-time сравнение (`timingSafeEqual`) срещу timing attacks. Добавена startup валидация в `index.ts`.
+- [x] **Prehandler bridge route detection**: `isBridgeRoute` проверяваше точно съвпадение на URL без prefix (`/:id/telemetry`), но Fastify вмъква prefix → провежданата проверка НИКОГА не съвпадаше. Поправено: `.endsWith()` вместо `===`.
+- [x] **`POST /voronoi-sectors` — добавена авторизация и валидация**: Ендпойнтът беше изцяло публичен (без auth). Поправено: bearer = service token, cookie = staff JWT (dispatcher/admin). Добавена Zod валидация: max 50 дрона, диапазони lat/lon. GET /voronoi-sectors вече изисква dispatcher/admin JWT.
+- [x] **12 нови теста за requireServiceToken и voronoi-sectors**: Покриват missing/invalid/valid token в production и dev, bridge-ack, 50+ дрона, невалидни координати.
+
+### ML методология
+
+- [x] **LOYO leakage**: Оригиналният `leave_one_year_out` включваше val_year (T-1) в train_mask (всички < T). Early stopping ползваше данни от training периода. Поправено: `train = year < T-1`, `val = year == T-1` — нямат overlap.
+- [x] **LOYO: Явен праг за недостатъчни positives**: Години с < 5 positive в теста вече се пропускат с обяснение (AUC при 1 positive е безсмислено).
+- [x] **LOYO: Документиран протокол** в docstring на функцията.
+
+### Документация
+
+- [x] **README метрики**: Старите AUC (FWI 0.689, LGB 0.706) и prevalence (0.36%) заменени с верифицираните от results.md (FWI 0.756, LGB 0.677, π=0.024%). Добавено уточнение, че CI-тата се припокриват.
+- [x] **PROJECT_GUIDE.md метрики**: Обновени същите числа + precision стойности.
+- [x] **docs/measurements.md**: Обновен header с ясен статус "не изпълнено".
+
+### CI
+
+- [x] **bridge-tests CI job**: Вече изпълнява реалните 34 pytest теста вместо `echo "pending"`.
+- [x] **ml-tests CI job**: Нов job, изпълнява 12 unittest ML теста.
+- [x] **docker-builds dependency**: Добавен `ml-tests` в `needs`.
+
+### Оставащи проблеми (не са поправени в тази ремедиация)
+
+- [ ] **measurements.md**: B1/B2/B3 измерванията не са изпълнени — изискват работеща PostGIS база и API. Скриптовете са готови в `scripts/bench/`.
+- [ ] **Ротация на тайни**: Ако production image е бил изложен, тайните трябва да се ротират — не е извършено автоматично.
+- [ ] **ML retraining**: results.md е генериран с наличните данни. При нови данни трябва повторно изпълнение на `python ml/train.py`.
+- [ ] **E2E тестове**: Playwright тестовете изискват работеща stack (API + web + DB).
+- [ ] **Verifiable LOYO 2019**: При строгата настройка train < 2018 може да е празен (само 2018 данни преди val_year=2018). Скриптът го обработва, но резултатите за 2019 ще са с много малко данни.

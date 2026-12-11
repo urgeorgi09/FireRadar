@@ -28,6 +28,9 @@ services:
     ports:
       - "127.0.0.1:${FIRERADAR_API_HOST_PORT:-13002}:3000"
     environment:
+      # NODE_ENV остава production — /dev/* маршрутите изобщо не се регистрират.
+      # DEV_SEED_KEY умишлено не се задава тук; задайте го само в локален .env
+      # при нужда от /dev/* по мрежа (e.g. CI без loopback).
       NODE_ENV: ${NODE_ENV:-production}
       DATABASE_URL: postgres://fireradar:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env file}@db:5432/fireradar
       JWT_SECRET: ${JWT_SECRET:?Set a strong JWT_SECRET in the root .env file}

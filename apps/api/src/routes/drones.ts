@@ -8,6 +8,7 @@
  */
 import type { FastifyInstance } from 'fastify'
 import type { TransactionSql } from 'postgres'
+import { timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
 import sql from '../db/client.js'
 import { requireActiveUser, requireVerifiedDronePilot } from '../services/authorization.js'
@@ -77,13 +78,49 @@ function publishDroneStatus(id: number, status: string, lat: number | null, lon:
   realtimeBus.publish('ops', { type: 'drone.status.updated', id, status, lat, lon })
 }
 
-/** Verify the bridge service token passed as Authorization: Bearer. */
+/**
+ * Verify the bridge service token passed as Authorization: Bearer.
+ *
+ * Security model:
+ * - PRODUCTION (NODE_ENV=production): a missing API_SERVICE_TOKEN is a
+ *   misconfiguration — the endpoint is closed (401) to prevent unauthenticated
+ *   access.  The startup validator (validateServiceTokenConfig) will also emit
+ *   an error so the operator notices before the service goes live.
+ * - DEVELOPMENT (any other NODE_ENV): a missing token allows access so that
+ *   local development does not require a token to be set, but only when
+ *   explicitly not in production.  This is intentional and opt-in.
+ *
+ * Token comparison uses a constant-time comparison to prevent timing attacks.
+ * The raw token value is NEVER logged.
+ */
 function requireServiceToken(req: { headers: Record<string, string | string[] | undefined> }, reply: { status: (code: number) => { send: (body: unknown) => unknown } }): boolean {
   const serviceToken = process.env.API_SERVICE_TOKEN
-  if (!serviceToken) return true  // token not configured — open (dev mode only)
+  const isProduction = process.env.NODE_ENV === 'production'
+
+  if (!serviceToken) {
+    if (isProduction) {
+      // Fail closed — misconfigured production must not expose bridge endpoints
+      reply.status(401).send({ error: 'Service token niet geconfigureerd' })
+      return false
+    }
+    // Dev/test: allow without token (explicitly opt-in non-production behaviour)
+    return true
+  }
+
   const auth = req.headers['authorization'] as string | undefined
   const token = auth?.startsWith('Bearer ') ? auth.slice(7) : undefined
-  if (token !== serviceToken) {
+
+  if (!token) {
+    reply.status(401).send({ error: 'Service token vereist' })
+    return false
+  }
+
+  // Constant-time comparison to prevent timing attacks
+  const tokBuf = Buffer.from(serviceToken, 'utf8')
+  const reqBuf = Buffer.from(token, 'utf8')
+  const valid = tokBuf.length === reqBuf.length && timingSafeEqual(tokBuf, reqBuf)
+
+  if (!valid) {
     reply.status(401).send({ error: 'Невалиден service token' })
     return false
   }
@@ -233,11 +270,14 @@ export default async function droneRoutes(app: FastifyInstance, options: DroneRo
       || /(?:^|\/)missions\/[^/?]+\/abort(?:\?|$)/.test(req.url)
     const routeUrl = req.routeOptions.url ?? ''
     // Bridge-facing endpoints use service token auth (handled per-route)
+    // Note: '/voronoi-sectors' POST has its own dual-auth (bridge token OR staff JWT).
+    // GET /voronoi-sectors is staff-only and falls through to the standard role check below.
+    // routeOptions.url includes the prefix (e.g. '/drones/:id/telemetry')
     const isBridgeRoute = (
-      routeUrl === '/:id/telemetry'
-      || routeUrl === '/:id/lost'
-      || routeUrl === '/missions/:id/bridge-ack'
-      || routeUrl === '/voronoi-sectors'
+      routeUrl.endsWith('/:id/telemetry')
+      || routeUrl.endsWith('/:id/lost')
+      || routeUrl.endsWith('/missions/:id/bridge-ack')
+      || (routeUrl.endsWith('/voronoi-sectors') && req.method === 'POST')
     )
     if (isBridgeRoute) return
     const isManualControlRoute = !isAbortRoute && (
@@ -526,32 +566,40 @@ export default async function droneRoutes(app: FastifyInstance, options: DroneRo
     })), reply)
   })
 
-  app.post('/voronoi-sectors', {
-    schema: {
-      body: {
-        type: 'object',
-        required: ['drones'],
-        properties: {
-          drones: {
-            type: 'array',
-            items: {
-              type: 'object',
-              required: ['drone_id', 'lat', 'lon'],
-              properties: {
-                drone_id: { type: 'integer' },
-                sysid: { type: ['integer', 'null'] },
-                lat: { type: 'number' },
-                lon: { type: 'number' },
-              },
-            },
-          },
-        },
-      },
-    },
-  }, async (req, reply) => {
-    const body = req.body as { drones: { drone_id: number; sysid?: number | null; lat: number; lon: number }[] }
+  // POST /voronoi-sectors — only accessible by the bridge (service token) or dispatcher/admin.
+  // The bridge sends its own drone snapshot; dispatchers query live sectors from the API.
+  // Input is validated with strict limits to prevent expensive PostGIS computations.
+  app.post('/voronoi-sectors', async (req, reply) => {
+    // Allow either service-token auth (bridge) or staff JWT (dispatcher/admin)
+    const auth = req.headers['authorization'] as string | undefined
+    const hasBearerHeader = typeof auth === 'string' && auth.startsWith('Bearer ')
+    const hasCookie = !!(req.cookies as Record<string, string>)?.access_token
+
+    if (hasCookie || !hasBearerHeader) {
+      // Try staff auth path — requireActiveUser will send 401/403 if invalid
+      const staffAuth = requireActiveUser(['dispatcher', 'admin'] as const)
+      await staffAuth(req, reply)
+      if (reply.sent) return
+    } else {
+      // Bearer token present — treat as bridge service-token request
+      if (!requireServiceToken(req, reply)) return
+    }
+
+    const bodySchema = z.object({
+      drones: z.array(z.object({
+        drone_id: z.number().int().positive(),
+        sysid: z.number().int().positive().nullable().optional(),
+        lat: z.number().min(-90).max(90),
+        lon: z.number().min(-180).max(180),
+      })).max(50, 'Максимум 50 дрона за едно изчисление'),
+    })
+
+    const parsed = bodySchema.safeParse(req.body)
+    if (!parsed.success)
+      return reply.status(400).send({ error: 'Невалидни данни', details: parsed.error.issues })
+
     return computeVoronoiSectors(
-      body.drones.map(d => ({ drone_id: d.drone_id, sysid: d.sysid ?? null, lat: d.lat, lon: d.lon })),
+      parsed.data.drones.map(d => ({ drone_id: d.drone_id, sysid: d.sysid ?? null, lat: d.lat, lon: d.lon })),
       reply,
     )
   })

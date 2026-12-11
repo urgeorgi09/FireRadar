@@ -793,25 +793,62 @@ def seasonal_metrics(test_df: pd.DataFrame, scores: np.ndarray,
 
 def leave_one_year_out(df: pd.DataFrame, feats: list[str]) -> dict:
     """
-    За всяка година 2019-2024: обучение на всички останали години,
-    тест на избраната. Връща AUC по година.
+    Leave-one-year-out evaluation protocol (2019–2024).
+
+    For each held-out year T:
+      - test:  year == T
+      - val:   year == T-1  (most recent year before the test year, used ONLY
+                              for early-stopping; excluded from training)
+      - train: year < T-1   (all years strictly before the validation year)
+
+    This ensures:
+      1. The test year has no influence on model selection or threshold choice.
+      2. The validation year is withheld from gradient updates (not used to fit
+         trees), so early stopping does not overfit training data.
+      3. Training always uses only information available before the forecast
+         period (chronological order respected).
+
+    Years with fewer than 5 positives in the test set are reported but not used
+    to compute AUC (a single positive/negative makes AUC meaningless).
     """
     print("\n  Leave-one-year-out (2019-2024):")
+    print("  Protocol: train < T-1 | val == T-1 | test == T")
     loyo_results = {}
     years = list(range(2019, 2025))
     for test_year in years:
         test_mask  = (df["date"].dt.year == test_year).to_numpy()
-        train_mask = (~test_mask) & (df["date"].dt.year < test_year).to_numpy()
-        val_mask   = (~test_mask) & (df["date"].dt.year == test_year - 1).to_numpy()
+        val_year   = test_year - 1
+        # Training: strictly before the validation year (no overlap with val/test)
+        train_mask = (df["date"].dt.year < val_year).to_numpy()
+        val_mask   = (df["date"].dt.year == val_year).to_numpy()
 
-        # Ако нямаме достатъчно данни за val, ползваме последната година преди теста
+        # Require at least some usable val rows for meaningful early stopping
         if val_mask.sum() == 0 or (df[val_mask]["fire"] >= 0).sum() == 0:
             loyo_results[test_year] = {"auc": float("nan"), "note": "недостатъчно val данни"}
             print(f"    {test_year}: пропуснат (недостатъчно val данни)")
             continue
 
+        # Require training data
+        if train_mask.sum() == 0 or (df[train_mask & (df["fire"].to_numpy() >= 0)]["fire"] == 1).sum() == 0:
+            loyo_results[test_year] = {"auc": float("nan"), "note": "недостатъчно train данни"}
+            print(f"    {test_year}: пропуснат (недостатъчно train данни)")
+            continue
+
         test_usable = df[test_mask & (df["fire"].to_numpy() >= 0)]
         y_test = (test_usable["fire"].to_numpy() == 1).astype(int)
+        n_pos_test = int(y_test.sum())
+
+        # Report years with insufficient positives but do not compute AUC —
+        # a single positive makes roc_auc_score meaningless
+        if n_pos_test < 5:
+            loyo_results[test_year] = {
+                "auc": float("nan"),
+                "n_positive": n_pos_test,
+                "note": f"только {n_pos_test} positive в теста — AUC ненадежден",
+            }
+            print(f"    {test_year}: пропуснат (само {n_pos_test} positive — AUC ненадежден)")
+            continue
+
         if len(np.unique(y_test)) != 2:
             loyo_results[test_year] = {"auc": float("nan"), "note": "само един клас в теста"}
             print(f"    {test_year}: пропуснат (само един клас)")

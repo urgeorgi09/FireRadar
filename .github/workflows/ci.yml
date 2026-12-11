@@ -175,12 +175,40 @@ jobs:
   bridge-tests:
     runs-on: ubuntu-latest
     steps:
-      - name: Bridge tests pending
-        run: echo "No hardware-bridge tests exist yet; no-op until implementation is added."
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install bridge dependencies
+        run: |
+          cd services/hardware-bridge
+          pip install ".[dev]"
+
+      - name: Run hardware bridge tests
+        run: |
+          cd services/hardware-bridge
+          python -m pytest tests/ -v
+
+  ml-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ML dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run ML unit tests
+        run: python -m unittest ml.test_train -v
 
   docker-builds:
     runs-on: ubuntu-latest
-    needs: [workspace-checks, mobile-check, bridge-tests]
+    needs: [workspace-checks, mobile-check, bridge-tests, ml-tests]
     steps:
       - uses: actions/checkout@v4
 
